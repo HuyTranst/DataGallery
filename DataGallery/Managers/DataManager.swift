@@ -274,7 +274,7 @@ final class DataManager: ObservableObject {
         defaultExtension: String,
         to destinationDir: URL
     ) async {
-        await withCheckedContinuation { continuation in
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { tempURL, error in
                 defer { continuation.resume() }
                 guard let tempURL = tempURL, error == nil else { return }

@@ -129,11 +129,13 @@ struct GalleryGridView: View {
                         }
                     }
 
-                    Button("Xong") {
+                    Button {
                         isSelecting = false
                         selectedURLs.removeAll()
+                    } label: {
+                        Text("Xong")
+                            .fontWeight(.semibold)
                     }
-                    .fontWeight(.semibold)
                 }
             }
         }

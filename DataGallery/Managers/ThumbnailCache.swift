@@ -31,6 +31,12 @@ final class ThumbnailCache {
         return durationCache[url]
     }
 
+    private func setCachedDuration(_ duration: TimeInterval, for url: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        durationCache[url] = duration
+    }
+
     func loadThumbnail(for item: MediaItem, targetSize: CGFloat = 320) async -> (UIImage?, TimeInterval?) {
         if let cached = cachedThumbnail(for: item.url) {
             return (cached, item.type == .video ? cachedDuration(for: item.url) : nil)
@@ -51,9 +57,7 @@ final class ThumbnailCache {
                 let validDuration = durationSeconds.isFinite && durationSeconds > 0 ? durationSeconds : nil
 
                 if let validDuration {
-                    self.lock.lock()
-                    self.durationCache[item.url] = validDuration
-                    self.lock.unlock()
+                    self.setCachedDuration(validDuration, for: item.url)
                 }
 
                 let generator = AVAssetImageGenerator(asset: asset)
