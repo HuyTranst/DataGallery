@@ -25,7 +25,7 @@ private struct AVPlayerSurfaceView: UIViewRepresentable {
     }
 }
 
-/// Trình phát video tùy chỉnh hỗ trợ chỉnh tốc độ phát và vòng lặp (loop)
+/// Trình phát video tùy chỉnh hỗ trợ chỉnh tốc độ phát, vòng lặp thường và vòng lặp tua ngược (ping-pong)
 struct VideoPlayerView: View {
     let url: URL
     let isActive: Bool
@@ -35,6 +35,8 @@ struct VideoPlayerView: View {
     @State private var isPlaying: Bool = false
     @State private var isMuted: Bool = false
     @State private var isLooping: Bool = true
+    @State private var isReverseLoopEnabled: Bool = false
+    @State private var isReversing: Bool = false
     @State private var playbackSpeed: Float = 1.0
 
     @State private var currentTime: Double = 0
@@ -42,6 +44,11 @@ struct VideoPlayerView: View {
     @State private var isScrubbing: Bool = false
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
+
+    // Bộ điều khiển tua ngược mượt mà theo chuẩn smooth-seek
+    @State private var reverseTimer: Timer?
+    @State private var isSeekInProgress: Bool = false
+    @State private var pendingReverseTime: Double?
 
     private let availableSpeeds: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
@@ -62,6 +69,21 @@ struct VideoPlayerView: View {
 
             if showControls {
                 VStack {
+                    if isReversing {
+                        HStack(spacing: 6) {
+                            Image(systemName: "backward.fill")
+                                .font(.caption)
+                            Text("Đang tua ngược")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.6))
+                        .clipShape(Capsule())
+                        .padding(.top, 64)
+                    }
+
                     Spacer()
 
                     // Nút Play/Pause ở giữa
@@ -114,6 +136,9 @@ struct VideoPlayerView: View {
                     value: Binding(
                         get: { currentTime },
                         set: { newVal in
+                            stopReverseTimer()
+                            isReversing = false
+                            player?.isMuted = isMuted
                             currentTime = newVal
                             let target = CMTime(seconds: newVal, preferredTimescale: 600)
                             player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -131,71 +156,107 @@ struct VideoPlayerView: View {
                     .foregroundColor(.white)
             }
 
-            // Hàng nút chức năng: Play/Pause, Tốc độ phát, Vòng lặp, Âm thanh
-            HStack(spacing: 14) {
-                Button {
-                    togglePlayPause()
-                } label: {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title3)
-                        .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
-                }
+            // Hàng nút chức năng: Play/Pause, Tốc độ phát, Vòng lặp, Tua ngược, Âm thanh
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    Button {
+                        togglePlayPause()
+                    } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title3)
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                    }
 
-                // Chọn tốc độ phát
-                Menu {
-                    ForEach(availableSpeeds, id: \.self) { speed in
-                        Button {
-                            setSpeed(speed)
-                        } label: {
-                            HStack {
-                                Text(formatSpeed(speed))
-                                if abs(playbackSpeed - speed) < 0.01 {
-                                    Image(systemName: "checkmark")
+                    // Chọn tốc độ phát
+                    Menu {
+                        ForEach(availableSpeeds, id: \.self) { speed in
+                            Button {
+                                setSpeed(speed)
+                            } label: {
+                                HStack {
+                                    Text(formatSpeed(speed))
+                                    if abs(playbackSpeed - speed) < 0.01 {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "gauge.medium")
-                        Text(formatSpeed(playbackSpeed))
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.18))
-                    .clipShape(Capsule())
-                }
-
-                // Bật/Tắt vòng lặp
-                Button {
-                    isLooping.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isLooping ? "repeat.1" : "repeat")
-                        Text(isLooping ? "Lặp: Bật" : "Lặp: Tắt")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .foregroundColor(isLooping ? .black : .white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(isLooping ? Color.white : Color.white.opacity(0.18))
-                    .clipShape(Capsule())
-                }
-
-                Spacer()
-
-                // Bật/Tắt tiếng
-                Button {
-                    isMuted.toggle()
-                    player?.isMuted = isMuted
-                } label: {
-                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.title3)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "gauge.medium")
+                            Text(formatSpeed(playbackSpeed))
+                                .font(.subheadline.weight(.semibold))
+                        }
                         .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+
+                    // Bật/Tắt vòng lặp thường
+                    Button {
+                        isLooping.toggle()
+                        if !isLooping {
+                            isReverseLoopEnabled = false
+                            if isReversing {
+                                stopReverseTimer()
+                                isReversing = false
+                                player?.isMuted = isMuted
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isLooping ? "repeat.1" : "repeat")
+                            Text(isLooping ? "Lặp: Bật" : "Lặp: Tắt")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(isLooping && !isReverseLoopEnabled ? .black : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(isLooping && !isReverseLoopEnabled ? Color.white : Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+
+                    // Bật/Tắt vòng lặp tua ngược mượt mà (Ping-Pong)
+                    Button {
+                        isReverseLoopEnabled.toggle()
+                        if isReverseLoopEnabled {
+                            isLooping = true
+                        } else if isReversing {
+                            stopReverseTimer()
+                            isReversing = false
+                            player?.isMuted = isMuted
+                            if isPlaying {
+                                player?.playImmediately(atRate: playbackSpeed)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.left.arrow.right")
+                            Text("Tua ngược")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(isReverseLoopEnabled ? .black : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(isReverseLoopEnabled ? Color.white : Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+
+                    // Bật/Tắt tiếng
+                    Button {
+                        isMuted.toggle()
+                        if !isReversing {
+                            player?.isMuted = isMuted
+                        }
+                    } label: {
+                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.title3)
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                    }
                 }
             }
         }
@@ -225,7 +286,7 @@ struct VideoPlayerView: View {
 
         let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
-            guard !isScrubbing else { return }
+            guard !isScrubbing, !isReversing else { return }
             let sec = CMTimeGetSeconds(time)
             if sec.isFinite {
                 currentTime = sec
@@ -237,7 +298,9 @@ struct VideoPlayerView: View {
             object: item,
             queue: .main
         ) { _ in
-            if isLooping {
+            if isReverseLoopEnabled {
+                startReversePlayback()
+            } else if isLooping {
                 avPlayer.seek(to: .zero) { _ in
                     avPlayer.playImmediately(atRate: playbackSpeed)
                     isPlaying = true
@@ -253,6 +316,7 @@ struct VideoPlayerView: View {
     }
 
     private func cleanupPlayer() {
+        stopReverseTimer()
         player?.pause()
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
@@ -264,6 +328,7 @@ struct VideoPlayerView: View {
         endObserver = nil
         player = nil
         isPlaying = false
+        isReversing = false
         currentTime = 0
     }
 
@@ -271,7 +336,7 @@ struct VideoPlayerView: View {
         if isPlaying {
             pause()
         } else {
-            if currentTime >= duration - 0.15 {
+            if !isReversing && currentTime >= duration - 0.15 {
                 player?.seek(to: .zero)
             }
             play()
@@ -280,18 +345,94 @@ struct VideoPlayerView: View {
 
     private func play() {
         guard let player else { return }
-        player.playImmediately(atRate: playbackSpeed)
         isPlaying = true
+        if isReversing {
+            startReverseTimer()
+        } else {
+            player.isMuted = isMuted
+            player.playImmediately(atRate: playbackSpeed)
+        }
     }
 
     private func pause() {
+        stopReverseTimer()
         player?.pause()
         isPlaying = false
     }
 
+    private func startReversePlayback() {
+        guard let player else { return }
+        player.pause()
+        player.isMuted = true
+        isReversing = true
+        isPlaying = true
+        if currentTime <= 0.05 {
+            currentTime = duration
+        }
+        startReverseTimer()
+    }
+
+    private func startReverseTimer() {
+        stopReverseTimer()
+        let frameInterval: Double = 1.0 / 30.0
+        reverseTimer = Timer.scheduledTimer(withTimeInterval: frameInterval, repeats: true) { _ in
+            guard isPlaying, isReversing else { return }
+            let step = frameInterval * Double(playbackSpeed)
+            let nextTime = max(0, currentTime - step)
+            currentTime = nextTime
+
+            if nextTime <= 0.02 {
+                // Kết thúc tua ngược -> phát xuôi bình thường để tạo vòng lặp mượt mà
+                stopReverseTimer()
+                isReversing = false
+                player?.isMuted = isMuted
+                player?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                    if isPlaying {
+                        player?.playImmediately(atRate: playbackSpeed)
+                    }
+                }
+            } else {
+                scheduleSmoothReverseSeek(to: nextTime)
+            }
+        }
+    }
+
+    private func scheduleSmoothReverseSeek(to seconds: Double) {
+        pendingReverseTime = seconds
+        guard !isSeekInProgress else { return }
+        performPendingReverseSeek()
+    }
+
+    private func performPendingReverseSeek() {
+        guard let targetSeconds = pendingReverseTime, let player else {
+            isSeekInProgress = false
+            return
+        }
+        pendingReverseTime = nil
+        isSeekInProgress = true
+
+        let targetCM = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+        player.seek(to: targetCM, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            DispatchQueue.main.async {
+                if self.pendingReverseTime != nil && self.isReversing && self.isPlaying {
+                    self.performPendingReverseSeek()
+                } else {
+                    self.isSeekInProgress = false
+                }
+            }
+        }
+    }
+
+    private func stopReverseTimer() {
+        reverseTimer?.invalidate()
+        reverseTimer = nil
+        pendingReverseTime = nil
+        isSeekInProgress = false
+    }
+
     private func setSpeed(_ speed: Float) {
         playbackSpeed = speed
-        if isPlaying {
+        if isPlaying && !isReversing {
             player?.rate = speed
         }
     }

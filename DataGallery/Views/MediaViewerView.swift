@@ -9,6 +9,7 @@ struct MediaViewerView: View {
     @State private var currentIndex: Int
 
     @State private var showControls: Bool = true
+    @State private var isFullScreenFill: Bool = false
     @State private var showingMoveSheet: Bool = false
     @State private var showingDeleteConfirm: Bool = false
 
@@ -42,7 +43,10 @@ struct MediaViewerView: View {
                         Group {
                             switch item.type {
                             case .image:
-                                ZoomableImageView(url: item.url) {
+                                ZoomableImageView(
+                                    url: item.url,
+                                    isFullScreenFill: $isFullScreenFill
+                                ) {
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         showControls.toggle()
                                     }
@@ -224,6 +228,25 @@ struct MediaViewerView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(Color.white.opacity(0.2))
+                    .clipShape(Capsule())
+                }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        isFullScreenFill.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isFullScreenFill
+                              ? "arrow.down.right.and.arrow.up.left"
+                              : "arrow.up.left.and.arrow.down.right")
+                        Text("Full")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundColor(isFullScreenFill ? .black : .white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(isFullScreenFill ? Color.white : Color.white.opacity(0.2))
                     .clipShape(Capsule())
                 }
             }
