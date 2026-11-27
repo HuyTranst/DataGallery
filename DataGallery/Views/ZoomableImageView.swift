@@ -1,13 +1,35 @@
 import SwiftUI
 import UIKit
 
+private final class ZoomableContainerScrollView: UIScrollView {
+    let imageView = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        imageView.contentMode = .scaleAspectFit
+        addSubview(imageView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if zoomScale == 1.0, bounds.size != .zero {
+            imageView.frame = bounds
+            contentSize = bounds.size
+        }
+    }
+}
+
 /// Hiển thị ảnh toàn màn hình hỗ trợ phóng to/thu nhỏ (pinch & double-tap)
 struct ZoomableImageView: UIViewRepresentable {
     let url: URL
     var onSingleTap: () -> Void
 
     func makeUIView(context: Context) -> UIScrollView {
-        let scrollView = UIScrollView()
+        let scrollView = ZoomableContainerScrollView()
         scrollView.delegate = context.coordinator
         scrollView.maximumZoomScale = 5.0
         scrollView.minimumZoomScale = 1.0
@@ -15,20 +37,9 @@ struct ZoomableImageView: UIViewRepresentable {
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.bouncesZoom = true
         scrollView.backgroundColor = .clear
+        scrollView.contentInsetAdjustmentBehavior = .never
 
-        let imageView = UIImageView()
-        imageView.contentMode = .scaleAspectFit
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(imageView)
-
-        NSLayoutConstraint.activate([
-            imageView.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
-            imageView.heightAnchor.constraint(equalTo: scrollView.heightAnchor),
-            imageView.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
-            imageView.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor)
-        ])
-
-        context.coordinator.imageView = imageView
+        context.coordinator.imageView = scrollView.imageView
         context.coordinator.scrollView = scrollView
 
         let doubleTap = UITapGestureRecognizer(
@@ -46,7 +57,7 @@ struct ZoomableImageView: UIViewRepresentable {
         singleTap.require(toFail: doubleTap)
         scrollView.addGestureRecognizer(singleTap)
 
-        loadImage(into: imageView)
+        loadImage(into: scrollView.imageView)
         return scrollView
     }
 

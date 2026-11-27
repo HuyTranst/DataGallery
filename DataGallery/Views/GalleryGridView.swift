@@ -18,8 +18,7 @@ struct GalleryGridView: View {
     @State private var showingMoveSheet: Bool = false
     @State private var showingDeleteConfirm: Bool = false
 
-    @State private var viewerSelectionIndex: Int?
-    @State private var isViewerPresented: Bool = false
+    @State private var viewerContext: ViewerContext?
 
     private var displayedItems: [MediaItem] {
         if onlyUncategorized {
@@ -62,8 +61,10 @@ struct GalleryGridView: View {
                                     if isSelecting {
                                         toggleSelection(for: item)
                                     } else {
-                                        viewerSelectionIndex = index
-                                        isViewerPresented = true
+                                        viewerContext = ViewerContext(
+                                            items: displayedItems,
+                                            initialIndex: index
+                                        )
                                     }
                                 }
                                 .contextMenu {
@@ -168,14 +169,12 @@ struct GalleryGridView: View {
         } message: {
             Text("Thao tác này chỉ xóa tệp trong thư mục data của ứng dụng, không xóa ảnh gốc trong Bộ sưu tập iPhone.")
         }
-        .fullScreenCover(isPresented: $isViewerPresented) {
-            if let startIndex = viewerSelectionIndex, !displayedItems.isEmpty {
-                MediaViewerView(
-                    items: displayedItems,
-                    initialIndex: min(startIndex, displayedItems.count - 1)
-                )
-                .environmentObject(dataManager)
-            }
+        .fullScreenCover(item: $viewerContext) { context in
+            MediaViewerView(
+                items: context.items,
+                initialIndex: min(context.initialIndex, max(0, context.items.count - 1))
+            )
+            .environmentObject(dataManager)
         }
     }
 
@@ -249,4 +248,10 @@ struct GalleryGridView: View {
             selectedURLs.insert(item.url)
         }
     }
+}
+
+private struct ViewerContext: Identifiable {
+    let id = UUID()
+    let items: [MediaItem]
+    let initialIndex: Int
 }
