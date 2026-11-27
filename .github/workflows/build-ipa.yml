@@ -1,0 +1,59 @@
+name: Build Unsigned IPA for TrollStore
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project DataGallery.xcodeproj \
+            -scheme DataGallery \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package IPA for TrollStore
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/DataGallery.app Payload/
+          zip -qry DataGallery-TrollStore.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DataGallery-TrollStore-IPA
+          path: DataGallery-TrollStore.ipa
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: DataGallery v1.0.${{ github.run_number }} (TrollStore IPA)
+          files: DataGallery-TrollStore.ipa
+          body: |
+            File `.ipa` chưa ký (unsigned) dành cho **TrollStore** (iOS 15.0+).
+            Tải `DataGallery-TrollStore.ipa` về iPhone và mở bằng TrollStore để cài đặt.

@@ -1,0 +1,181 @@
+import SwiftUI
+
+/// Màn hình quản lý danh sách Album trong thư mục `data`
+struct AlbumsView: View {
+    @EnvironmentObject private var dataManager: DataManager
+
+    @State private var showingCreateAlert = false
+    @State private var newAlbumName = ""
+
+    @State private var albumToRename: AlbumItem?
+    @State private var renameText = ""
+
+    @State private var albumToDelete: AlbumItem?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 16),
+        GridItem(.flexible(), spacing: 16)
+    ]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 20) {
+                // Mục Tất cả
+                NavigationLink {
+                    GalleryGridView(album: nil)
+                } label: {
+                    AlbumCardView(
+                        title: "Tất cả",
+                        count: dataManager.allItems.count,
+                        coverItem: dataManager.allItems.first,
+                        systemIcon: "photo.stack"
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // Mục Chưa phân loại (nằm ở gốc data/)
+                NavigationLink {
+                    GalleryGridView(album: nil, onlyUncategorized: true)
+                } label: {
+                    AlbumCardView(
+                        title: "Chưa phân loại",
+                        count: dataManager.uncategorizedItems.count,
+                        coverItem: dataManager.uncategorizedItems.first,
+                        systemIcon: "tray"
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // Các Album do người dùng tạo
+                ForEach(dataManager.albums) { album in
+                    NavigationLink {
+                        GalleryGridView(album: album)
+                    } label: {
+                        AlbumCardView(
+                            title: album.name,
+                            count: album.itemCount,
+                            coverItem: album.coverItem,
+                            systemIcon: "folder.fill"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            albumToRename = album
+                            renameText = album.name
+                        } label: {
+                            Label("Đổi tên Album", systemImage: "pencil")
+                        }
+
+                        Button(role: .destructive) {
+                            albumToDelete = album
+                        } label: {
+                            Label("Xóa Album", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .navigationTitle("Album")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    newAlbumName = ""
+                    showingCreateAlert = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .alert("Tạo Album mới", isPresented: $showingCreateAlert) {
+            TextField("Tên album", text: $newAlbumName)
+            Button("Hủy", role: .cancel) {}
+            Button("Tạo") {
+                dataManager.createAlbum(name: newAlbumName)
+            }
+        } message: {
+            Text("Album sẽ được tạo thành thư mục con trong Documents/data.")
+        }
+        .alert("Đổi tên Album", isPresented: Binding(
+            get: { albumToRename != nil },
+            set: { if !$0 { albumToRename = nil } }
+        )) {
+            TextField("Tên album mới", text: $renameText)
+            Button("Hủy", role: .cancel) { albumToRename = nil }
+            Button("Lưu") {
+                if let album = albumToRename {
+                    dataManager.renameAlbum(album, to: renameText)
+                }
+                albumToRename = nil
+            }
+        }
+        .confirmationDialog(
+            "Xóa Album \"\(albumToDelete?.name ?? "")\"?",
+            isPresented: Binding(
+                get: { albumToDelete != nil },
+                set: { if !$0 { albumToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Xóa Album và toàn bộ tệp bên trong", role: .destructive) {
+                if let album = albumToDelete {
+                    dataManager.deleteAlbum(album)
+                }
+                albumToDelete = nil
+            }
+            Button("Hủy", role: .cancel) { albumToDelete = nil }
+        } message: {
+            Text("Mọi ảnh và video nằm trong album này sẽ bị xóa khỏi thư mục data.")
+        }
+    }
+}
+
+private struct AlbumCardView: View {
+    let title: String
+    let count: Int
+    let coverItem: MediaItem?
+    let systemIcon: String
+
+    @State private var coverImage: UIImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                if let coverImage {
+                    Image(uiImage: coverImage)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Color(.secondarySystemBackground)
+                    Image(systemName: systemIcon)
+                        .font(.system(size: 36))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .foregroundColor(.primary)
+
+            Text("\(count) mục")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .task(id: coverItem?.url) {
+            if let coverItem {
+                let result = await ThumbnailCache.shared.loadThumbnail(for: coverItem, targetSize: 400)
+                coverImage = result.0
+            } else {
+                coverImage = nil
+            }
+        }
+    }
+}

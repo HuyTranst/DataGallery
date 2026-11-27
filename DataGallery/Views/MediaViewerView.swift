@@ -1,0 +1,299 @@
+import SwiftUI
+
+/// Trình xem ảnh và video toàn màn hình, hỗ trợ slideshow tự động chuyển ảnh theo số giây tùy chỉnh
+struct MediaViewerView: View {
+    @EnvironmentObject private var dataManager: DataManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var items: [MediaItem]
+    @State private var currentIndex: Int
+
+    @State private var showControls: Bool = true
+    @State private var showingMoveSheet: Bool = false
+    @State private var showingDeleteConfirm: Bool = false
+
+    // Cài đặt trình chiếu ảnh (Slideshow)
+    @AppStorage("slideshowIntervalSeconds") private var slideshowInterval: Double = 3.0
+    @State private var isSlideshowRunning: Bool = false
+    @State private var elapsedSinceLastSlide: Double = 0
+    @State private var showingSlideshowSheet: Bool = false
+
+    private let slideshowTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
+
+    init(items: [MediaItem], initialIndex: Int) {
+        _items = State(initialValue: items)
+        _currentIndex = State(initialValue: initialIndex)
+    }
+
+    private var currentItem: MediaItem? {
+        guard currentIndex >= 0 && currentIndex < items.count else { return nil }
+        return items[currentIndex]
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if items.isEmpty {
+                Color.clear.onAppear { dismiss() }
+            } else {
+                TabView(selection: $currentIndex) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        Group {
+                            switch item.type {
+                            case .image:
+                                ZoomableImageView(url: item.url) {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showControls.toggle()
+                                    }
+                                }
+                            case .video:
+                                VideoPlayerView(
+                                    url: item.url,
+                                    isActive: currentIndex == index,
+                                    showControls: $showControls
+                                )
+                            }
+                        }
+                        .tag(index)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea()
+                .onChange(of: currentIndex) { _ in
+                    elapsedSinceLastSlide = 0
+                }
+            }
+
+            // Thanh điều khiển phía trên
+            if showControls {
+                VStack {
+                    topBar
+                    Spacer()
+                    if currentItem?.type == .image {
+                        imageSlideshowBar
+                    }
+                }
+            }
+        }
+        .statusBarHidden(!showControls)
+        .onReceive(slideshowTimer) { _ in
+            guard isSlideshowRunning, currentItem?.type == .image, items.count > 1 else {
+                elapsedSinceLastSlide = 0
+                return
+            }
+            elapsedSinceLastSlide += 0.2
+            if elapsedSinceLastSlide >= slideshowInterval {
+                elapsedSinceLastSlide = 0
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    currentIndex = (currentIndex + 1) % items.count
+                }
+            }
+        }
+        .sheet(isPresented: $showingMoveSheet) {
+            if let item = currentItem {
+                MoveToAlbumSheet(itemsToMove: [item]) {
+                    items.remove(at: currentIndex)
+                    if items.isEmpty {
+                        dismiss()
+                    } else if currentIndex >= items.count {
+                        currentIndex = items.count - 1
+                    }
+                }
+                .environmentObject(dataManager)
+            }
+        }
+        .sheet(isPresented: $showingSlideshowSheet) {
+            SlideshowSettingsSheet(interval: $slideshowInterval)
+        }
+        .confirmationDialog(
+            "Xóa mục này?",
+            isPresented: $showingDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Xóa khỏi thư mục data", role: .destructive) {
+                if let item = currentItem {
+                    dataManager.deleteItems([item])
+                    items.remove(at: currentIndex)
+                    if items.isEmpty {
+                        dismiss()
+                    } else if currentIndex >= items.count {
+                        currentIndex = items.count - 1
+                    }
+                }
+            }
+            Button("Hủy", role: .cancel) {}
+        }
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button {
+                isSlideshowRunning = false
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(Circle())
+            }
+
+            Spacer()
+
+            VStack(spacing: 2) {
+                Text("\(currentIndex + 1) / \(items.count)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                if let item = currentItem {
+                    Text(item.albumName ?? "Chưa phân loại")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.75))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.55))
+            .clipShape(Capsule())
+
+            Spacer()
+
+            Menu {
+                Button {
+                    isSlideshowRunning = false
+                    showingMoveSheet = true
+                } label: {
+                    Label("Di chuyển sang Album", systemImage: "folder")
+                }
+
+                Button(role: .destructive) {
+                    isSlideshowRunning = false
+                    showingDeleteConfirm = true
+                } label: {
+                    Label("Xóa", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(Circle())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+
+    private var imageSlideshowBar: some View {
+        VStack(spacing: 8) {
+            if isSlideshowRunning {
+                ProgressView(value: min(elapsedSinceLastSlide, slideshowInterval), total: slideshowInterval)
+                    .tint(.white)
+                    .padding(.horizontal, 24)
+            }
+
+            HStack(spacing: 14) {
+                Button {
+                    isSlideshowRunning.toggle()
+                    elapsedSinceLastSlide = 0
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isSlideshowRunning ? "pause.fill" : "play.fill")
+                        Text(isSlideshowRunning ? "Dừng lướt" : "Tự chuyển ảnh")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundColor(isSlideshowRunning ? .black : .white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(isSlideshowRunning ? Color.white : Color.white.opacity(0.2))
+                    .clipShape(Capsule())
+                }
+                .disabled(items.count <= 1)
+
+                Button {
+                    showingSlideshowSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "timer")
+                        Text("\(Int(slideshowInterval)) giây")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.2))
+                    .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color.black.opacity(0.65))
+            .clipShape(Capsule())
+        }
+        .padding(.bottom, 26)
+    }
+}
+
+/// Sheet chỉnh số giây tự động chuyển sang ảnh kế tiếp
+private struct SlideshowSettingsSheet: View {
+    @Binding var interval: Double
+    @Environment(\.dismiss) private var dismiss
+
+    private let presets: [Double] = [1, 2, 3, 5, 10, 15, 30, 60]
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Thời gian chuyển ảnh")
+                            Spacer()
+                            Text("\(Int(interval)) giây")
+                                .font(.headline)
+                                .foregroundColor(.blue)
+                        }
+
+                        Slider(value: $interval, in: 1...60, step: 1)
+
+                        Stepper("Tăng / Giảm từng giây", value: $interval, in: 1...60, step: 1)
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Tùy chỉnh")
+                }
+
+                Section {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
+                        ForEach(presets, id: \.self) { sec in
+                            Button {
+                                interval = sec
+                            } label: {
+                                Text("\(Int(sec))s")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(Int(interval) == Int(sec) ? Color.blue : Color(.secondarySystemBackground))
+                                    .foregroundColor(Int(interval) == Int(sec) ? .white : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Chọn nhanh")
+                }
+            }
+            .navigationTitle("Thời gian chuyển ảnh")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { dismiss() }
+                }
+            }
+        }
+    }
+}

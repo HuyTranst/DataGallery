@@ -1,0 +1,250 @@
+import SwiftUI
+import PhotosUI
+
+/// Màn hình duyệt ảnh nhỏ dạng lưới giống Bộ sưu tập iOS
+struct GalleryGridView: View {
+    @EnvironmentObject private var dataManager: DataManager
+
+    /// Album đang xem (`nil` = Tất cả trong thư mục `data`, hoặc truyền cụ thể một Album)
+    let album: AlbumItem?
+    /// Nếu true, chỉ hiển thị các file chưa phân loại nằm trực tiếp ở `data/`
+    var onlyUncategorized: Bool = false
+
+    @State private var columnCount: Int = 3
+    @State private var isSelecting: Bool = false
+    @State private var selectedURLs: Set<URL> = []
+
+    @State private var showingPicker: Bool = false
+    @State private var showingMoveSheet: Bool = false
+    @State private var showingDeleteConfirm: Bool = false
+
+    @State private var viewerSelectionIndex: Int?
+    @State private var isViewerPresented: Bool = false
+
+    private var displayedItems: [MediaItem] {
+        if onlyUncategorized {
+            return dataManager.uncategorizedItems
+        }
+        return dataManager.items(for: album)
+    }
+
+    private var navigationTitle: String {
+        if onlyUncategorized {
+            return "Chưa phân loại"
+        }
+        return album?.name ?? "Thư viện"
+    }
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 2), count: columnCount)
+    }
+
+    private var selectedItems: [MediaItem] {
+        displayedItems.filter { selectedURLs.contains($0.url) }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Group {
+                if displayedItems.isEmpty {
+                    emptyStateView
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: gridColumns, spacing: 2) {
+                            ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, item in
+                                ThumbnailCellView(
+                                    item: item,
+                                    isSelecting: isSelecting,
+                                    isSelected: selectedURLs.contains(item.url)
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if isSelecting {
+                                        toggleSelection(for: item)
+                                    } else {
+                                        viewerSelectionIndex = index
+                                        isViewerPresented = true
+                                    }
+                                }
+                                .contextMenu {
+                                    if !isSelecting {
+                                        Button {
+                                            selectedURLs = [item.url]
+                                            showingMoveSheet = true
+                                        } label: {
+                                            Label("Di chuyển sang Album", systemImage: "folder")
+                                        }
+
+                                        Button(role: .destructive) {
+                                            dataManager.deleteItems([item])
+                                        } label: {
+                                            Label("Xóa", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.bottom, isSelecting ? 76 : 16)
+                    }
+                }
+            }
+
+            // Thanh công cụ khi chọn nhiều mục
+            if isSelecting {
+                selectionBottomBar
+            }
+        }
+        .navigationTitle(navigationTitle)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if !isSelecting {
+                    Menu {
+                        Picker("Số cột", selection: $columnCount) {
+                            Label("3 cột (Lớn)", systemImage: "square.grid.3x3").tag(3)
+                            Label("4 cột (Vừa)", systemImage: "square.grid.4x3.fill").tag(4)
+                            Label("5 cột (Nhỏ)", systemImage: "rectangle.grid.3x2").tag(5)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+
+                    if !displayedItems.isEmpty {
+                        Button("Chọn") {
+                            isSelecting = true
+                            selectedURLs.removeAll()
+                        }
+                    }
+
+                    Button {
+                        showingPicker = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                } else {
+                    Button(selectedURLs.count == displayedItems.count ? "Bỏ chọn" : "Chọn hết") {
+                        if selectedURLs.count == displayedItems.count {
+                            selectedURLs.removeAll()
+                        } else {
+                            selectedURLs = Set(displayedItems.map(\.url))
+                        }
+                    }
+
+                    Button("Xong") {
+                        isSelecting = false
+                        selectedURLs.removeAll()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .sheet(isPresented: $showingPicker) {
+            MediaPicker { results in
+                guard !results.isEmpty else { return }
+                Task {
+                    await dataManager.importFromPickerResults(results, into: album)
+                }
+            }
+        }
+        .sheet(isPresented: $showingMoveSheet) {
+            MoveToAlbumSheet(itemsToMove: selectedItems) {
+                isSelecting = false
+                selectedURLs.removeAll()
+            }
+            .environmentObject(dataManager)
+        }
+        .confirmationDialog(
+            "Xóa \(selectedURLs.count) mục đã chọn?",
+            isPresented: $showingDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Xóa vĩnh viễn khỏi data", role: .destructive) {
+                dataManager.deleteItems(selectedItems)
+                isSelecting = false
+                selectedURLs.removeAll()
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("Thao tác này chỉ xóa tệp trong thư mục data của ứng dụng, không xóa ảnh gốc trong Bộ sưu tập iPhone.")
+        }
+        .fullScreenCover(isPresented: $isViewerPresented) {
+            if let startIndex = viewerSelectionIndex, !displayedItems.isEmpty {
+                MediaViewerView(
+                    items: displayedItems,
+                    initialIndex: min(startIndex, displayedItems.count - 1)
+                )
+                .environmentObject(dataManager)
+            }
+        }
+    }
+
+    private var emptyStateView: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 56))
+                .foregroundColor(.secondary)
+            Text("Chưa có ảnh hoặc video")
+                .font(.headline)
+            Text("Nhấn nút + để chép ảnh và video từ Bộ sưu tập vào thư mục data của ứng dụng.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+
+            Button {
+                showingPicker = true
+            } label: {
+                Label("Thêm từ Bộ sưu tập", systemImage: "plus.circle.fill")
+                    .font(.headline)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var selectionBottomBar: some View {
+        HStack {
+            Button {
+                showingMoveSheet = true
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "folder")
+                    Text("Di chuyển")
+                        .font(.caption2)
+                }
+            }
+            .disabled(selectedURLs.isEmpty)
+
+            Spacer()
+
+            Text(selectedURLs.isEmpty ? "Chọn mục" : "Đã chọn \(selectedURLs.count)")
+                .font(.subheadline.weight(.medium))
+
+            Spacer()
+
+            Button(role: .destructive) {
+                showingDeleteConfirm = true
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "trash")
+                    Text("Xóa")
+                        .font(.caption2)
+                }
+            }
+            .disabled(selectedURLs.isEmpty)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+        .overlay(Divider(), alignment: .top)
+    }
+
+    private func toggleSelection(for item: MediaItem) {
+        if selectedURLs.contains(item.url) {
+            selectedURLs.remove(item.url)
+        } else {
+            selectedURLs.insert(item.url)
+        }
+    }
+}
