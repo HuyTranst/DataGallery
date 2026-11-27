@@ -28,7 +28,7 @@ targets:
     info:
       path: DataGallery/Info.plist
       properties:
-        CFBundleDisplayName: DataGallery
+        CFBundleDisplayName: "Máy tính"
         CFBundleName: DataGallery
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"

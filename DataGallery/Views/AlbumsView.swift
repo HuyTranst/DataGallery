@@ -12,6 +12,8 @@ struct AlbumsView: View {
     @State private var renameText = ""
 
     @State private var albumToDelete: AlbumItem?
+    @State private var exportedZipURL: URL?
+    @State private var isExporting: Bool = false
 
     private let horizontalPadding: CGFloat = 16
     private let columnSpacing: CGFloat = 14
@@ -75,6 +77,19 @@ struct AlbumsView: View {
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button {
+                                isExporting = true
+                                Task {
+                                    let zipURL = await dataManager.exportAlbumAsZip(album)
+                                    isExporting = false
+                                    if let zipURL {
+                                        exportedZipURL = zipURL
+                                    }
+                                }
+                            } label: {
+                                Label("Export (.zip)", systemImage: "square.and.arrow.up")
+                            }
+
+                            Button {
                                 albumToRename = album
                                 renameText = album.name
                             } label: {
@@ -112,6 +127,29 @@ struct AlbumsView: View {
         .sheet(isPresented: $showingSettings) {
             SettingsView()
                 .environmentObject(dataManager)
+        }
+        .sheet(isPresented: Binding(
+            get: { exportedZipURL != nil },
+            set: { if !$0 { exportedZipURL = nil } }
+        )) {
+            if let zipURL = exportedZipURL {
+                ShareSheet(items: [zipURL])
+            }
+        }
+        .overlay {
+            if isExporting {
+                ZStack {
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Đang nén Album thành .zip...")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .padding(20)
+                    .background(.ultraThickMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                }
+            }
         }
         .alert("Tạo Album mới", isPresented: $showingCreateAlert) {
             TextField("Tên album", text: $newAlbumName)

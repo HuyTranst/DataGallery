@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -140,6 +141,39 @@ final class DataManager: ObservableObject {
         } catch {
             lastErrorMessage = "Không thể xóa file nhạc: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - Export Album thành file ZIP
+
+    /// Nén toàn bộ thư mục Album thành tệp `.zip` trong thư mục tạm để xuất ra ngoài
+    func exportAlbumAsZip(_ album: AlbumItem) async -> URL? {
+        let sourceURL = album.url
+        let albumName = album.name
+
+        return await Task.detached(priority: .userInitiated) {
+            var coordinatorError: NSError?
+            var resultZipURL: URL?
+
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: sourceURL, options: .forUploading, error: &coordinatorError) { zippedTempURL in
+                let fm = FileManager.default
+                let destURL = fm.temporaryDirectory.appendingPathComponent("\(albumName).zip")
+                try? fm.removeItem(at: destURL)
+                do {
+                    try fm.copyItem(at: zippedTempURL, to: destURL)
+                    resultZipURL = destURL
+                } catch {
+                    resultZipURL = nil
+                }
+            }
+
+            if let coordinatorError {
+                await MainActor.run {
+                    self.lastErrorMessage = "Lỗi nén album: \(coordinatorError.localizedDescription)"
+                }
+            }
+            return resultZipURL
+        }.value
     }
 
     /// Lọc danh sách item theo album (nil = Tất cả)
@@ -292,39 +326,68 @@ final class DataManager: ObservableObject {
     // MARK: - Nhập từ Bộ sưu tập ảnh (PHPicker)
 
     /// Sao chép ảnh/video được chọn từ Bộ sưu tập iOS vào thư mục `data` (hoặc album đích)
-    func importFromPickerResults(_ results: [PHPickerResult], into targetAlbum: AlbumItem?) async {
-        guard !results.isEmpty else { return }
+    /// Trả về danh sách `assetIdentifier` đã sao chép thành công để hỏi xóa file gốc
+    func importFromPickerResults(_ results: [PHPickerResult], into targetAlbum: AlbumItem?) async -> [String] {
+        guard !results.isEmpty else { return [] }
 
         let destinationDir = targetAlbum?.url ?? dataDirectoryURL
         ensureDataDirectoryExists()
 
         isImporting = true
         let total = results.count
+        var importedAssetIDs: [String] = []
 
         for (index, result) in results.enumerated() {
             importProgressText = "Đang chép \(index + 1)/\(total)..."
             let provider = result.itemProvider
+            var copied = false
 
             if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-                await copyFileRepresentation(
+                copied = await copyFileRepresentation(
                     from: provider,
                     typeIdentifier: UTType.movie.identifier,
                     defaultExtension: "mov",
                     to: destinationDir
                 )
             } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                await copyFileRepresentation(
+                copied = await copyFileRepresentation(
                     from: provider,
                     typeIdentifier: UTType.image.identifier,
                     defaultExtension: "jpg",
                     to: destinationDir
                 )
             }
+
+            if copied, let assetID = result.assetIdentifier {
+                importedAssetIDs.append(assetID)
+            }
         }
 
         isImporting = false
         importProgressText = ""
         reloadData()
+        return importedAssetIDs
+    }
+
+    /// Xóa ảnh/video gốc khỏi Bộ sưu tập iPhone theo danh sách localIdentifiers
+    func deleteOriginalPhotoAssets(identifiers: [String]) async {
+        guard !identifiers.isEmpty else { return }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        guard status == .authorized || status == .limited else {
+            lastErrorMessage = "Ứng dụng chưa được cấp quyền xóa ảnh/video trong Bộ sưu tập."
+            return
+        }
+
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+        guard fetchResult.count > 0 else { return }
+
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(fetchResult)
+            }
+        } catch {
+            lastErrorMessage = "Không thể xóa file gốc: \(error.localizedDescription)"
+        }
     }
 
     private func copyFileRepresentation(
@@ -332,11 +395,13 @@ final class DataManager: ObservableObject {
         typeIdentifier: String,
         defaultExtension: String,
         to destinationDir: URL
-    ) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+    ) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { tempURL, error in
-                defer { continuation.resume() }
-                guard let tempURL = tempURL, error == nil else { return }
+                guard let tempURL = tempURL, error == nil else {
+                    continuation.resume(returning: false)
+                    return
+                }
 
                 let fm = FileManager.default
                 let originalName = tempURL.lastPathComponent
@@ -349,7 +414,12 @@ final class DataManager: ObservableObject {
                 }
 
                 let destURL = self.uniqueFileURLSync(in: destinationDir, preferredFilename: filename, fm: fm)
-                try? fm.copyItem(at: tempURL, to: destURL)
+                do {
+                    try fm.copyItem(at: tempURL, to: destURL)
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
             }
         }
     }

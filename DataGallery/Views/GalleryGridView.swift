@@ -19,6 +19,10 @@ struct GalleryGridView: View {
     @State private var showingDeleteConfirm: Bool = false
     @State private var showingSettings: Bool = false
 
+    @State private var importedAssetIDsToConfirmDelete: [String] = []
+    @State private var showingDeleteOriginalAlert: Bool = false
+    @State private var exportedZipURL: URL?
+
     @State private var viewerContext: ViewerContext?
 
     private var displayedItems: [MediaItem] {
@@ -106,6 +110,19 @@ struct GalleryGridView: View {
                             Label("4 cột (Vừa)", systemImage: "square.grid.4x3.fill").tag(4)
                             Label("5 cột (Nhỏ)", systemImage: "rectangle.grid.3x2").tag(5)
                         }
+
+                        if let currentAlbum = album {
+                            Divider()
+                            Button {
+                                Task {
+                                    if let zipURL = await dataManager.exportAlbumAsZip(currentAlbum) {
+                                        exportedZipURL = zipURL
+                                    }
+                                }
+                            } label: {
+                                Label("Export Album (.zip)", systemImage: "square.and.arrow.up")
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -151,8 +168,34 @@ struct GalleryGridView: View {
             MediaPicker { results in
                 guard !results.isEmpty else { return }
                 Task {
-                    await dataManager.importFromPickerResults(results, into: album)
+                    let ids = await dataManager.importFromPickerResults(results, into: album)
+                    if !ids.isEmpty {
+                        importedAssetIDsToConfirmDelete = ids
+                        showingDeleteOriginalAlert = true
+                    }
                 }
+            }
+        }
+        .alert("Xóa file gốc trong Bộ sưu tập?", isPresented: $showingDeleteOriginalAlert) {
+            Button("Giữ lại", role: .cancel) {
+                importedAssetIDsToConfirmDelete.removeAll()
+            }
+            Button("Xóa file gốc", role: .destructive) {
+                let ids = importedAssetIDsToConfirmDelete
+                importedAssetIDsToConfirmDelete.removeAll()
+                Task {
+                    await dataManager.deleteOriginalPhotoAssets(identifiers: ids)
+                }
+            }
+        } message: {
+            Text("Đã chép \(importedAssetIDsToConfirmDelete.count) mục vào thư mục data. Bạn có muốn xóa ảnh/video gốc khỏi Bộ sưu tập iPhone không?")
+        }
+        .sheet(isPresented: Binding(
+            get: { exportedZipURL != nil },
+            set: { if !$0 { exportedZipURL = nil } }
+        )) {
+            if let zipURL = exportedZipURL {
+                ShareSheet(items: [zipURL])
             }
         }
         .sheet(isPresented: $showingMoveSheet) {
