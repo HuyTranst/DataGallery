@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("defaultVideoReverseLoop") private var defaultVideoReverseLoop: Bool = false
     @AppStorage("gridColumnCount") private var gridColumnCount: Int = 3
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
+    @AppStorage("customPasscodeResult") private var customPasscodeResult: String = ""
 
     @State private var showingAudioPicker = false
 
@@ -128,6 +129,30 @@ struct SettingsView: View {
                     Text("Âm thanh khi bật Tua ngược Video")
                 } footer: {
                     Text("Nếu chọn một file nhạc tại đây, khi video bật Tua ngược toàn bộ âm thanh gốc của video sẽ tắt và chỉ phát bài nhạc đã chọn.")
+                }
+
+                // 4. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
+                Section {
+                    HStack {
+                        Text("Mã bảo vệ")
+                        Spacer()
+                        TextField("Nhập số (VD: 8888)", text: $customPasscodeResult)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .foregroundColor(.blue)
+                    }
+
+                    if !customPasscodeResult.isEmpty {
+                        Button(role: .destructive) {
+                            customPasscodeResult = ""
+                        } label: {
+                            Text("Xóa mã bảo vệ tùy chỉnh")
+                        }
+                    }
+                } header: {
+                    Text("Bảo vệ ứng dụng")
+                } footer: {
+                    Text("Khi thực hiện phép tính (+, −, ×, ÷, %) trên màn hình Máy tính mà kết quả bằng đúng Mã bảo vệ này, ứng dụng sẽ tự động mở khóa.")
                 }
             }
             .navigationTitle("Cài đặt")

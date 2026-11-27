@@ -1,9 +1,12 @@
 import SwiftUI
 
 /// Giao diện mặt nạ giả dạng ứng dụng Máy tính iOS.
-/// Bấm 365024991 -> × -> 36 -> = để mở khóa vào ứng dụng chính.
+/// - Mặc định cứng: bấm 365024991 -> × -> 36 -> = để mở khóa vào ứng dụng chính.
+/// - Ngoài ra, nếu kết quả phép tính (+, -, ×, ÷, %) khớp với Mã bảo vệ trong Cài đặt cũng sẽ mở khóa.
 struct CalculatorMaskView: View {
     var onUnlock: () -> Void
+
+    @AppStorage("customPasscodeResult") private var customPasscodeResult: String = ""
 
     enum Operation: Equatable {
         case add, subtract, multiply, divide
@@ -75,7 +78,9 @@ struct CalculatorMaskView: View {
         GeometryReader { geo in
             let spacing: CGFloat = 12
             let horizontalPadding: CGFloat = 16
-            let buttonSize = (geo.size.width - horizontalPadding * 2 - spacing * 3) / 4
+            let availableWidth = max(240, geo.size.width - horizontalPadding * 2)
+            let buttonSize = floor((availableWidth - spacing * 3) / 4)
+            let totalGridWidth = buttonSize * 4 + spacing * 3
 
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -87,21 +92,23 @@ struct CalculatorMaskView: View {
                     HStack {
                         Spacer()
                         Text(displayText)
-                            .font(.system(size: min(88, geo.size.width * 0.21), weight: .light))
+                            .font(.system(size: min(84, geo.size.width * 0.20), weight: .light))
                             .foregroundColor(.white)
                             .lineLimit(1)
                             .minimumScaleFactor(0.35)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 6)
                     }
+                    .frame(width: totalGridWidth)
                     .padding(.bottom, 8)
 
-                    // Các hàng nút bấm
+                    // Các hàng nút bấm căn đều tuyệt đối theo totalGridWidth
                     ForEach(rows, id: \.self) { row in
                         HStack(spacing: spacing) {
                             ForEach(row, id: \.self) { button in
                                 let isZero = (button == .digit(0))
                                 let isActiveOp = isOperationHighlighted(button)
                                 let title = (button == .clear && (isTypingNumber || firstValue != nil)) ? "C" : button.title
+                                let cellWidth = isZero ? (buttonSize * 2 + spacing) : buttonSize
 
                                 Button {
                                     handleTap(button)
@@ -109,20 +116,21 @@ struct CalculatorMaskView: View {
                                     Text(title)
                                         .font(.system(size: buttonSize * 0.4, weight: .medium))
                                         .foregroundColor(isActiveOp ? button.backgroundColor : button.foregroundColor)
+                                        .padding(.leading, isZero ? buttonSize * 0.36 : 0)
                                         .frame(
-                                            width: isZero ? (buttonSize * 2 + spacing) : buttonSize,
+                                            width: cellWidth,
                                             height: buttonSize,
                                             alignment: isZero ? .leading : .center
                                         )
-                                        .padding(.leading, isZero ? buttonSize * 0.36 : 0)
                                         .background(isActiveOp ? Color.white : button.backgroundColor)
                                         .clipShape(Capsule())
                                 }
                             }
                         }
+                        .frame(width: totalGridWidth)
                     }
                 }
-                .padding(.horizontal, horizontalPadding)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
                 .padding(.bottom, 20)
             }
         }
@@ -164,11 +172,7 @@ struct CalculatorMaskView: View {
             }
 
         case .clear:
-            displayText = "0"
-            firstOperandText = ""
-            firstValue = nil
-            currentOperation = nil
-            isTypingNumber = false
+            resetState()
 
         case .negate:
             if let val = Double(displayText) {
@@ -177,7 +181,13 @@ struct CalculatorMaskView: View {
 
         case .percent:
             if let val = Double(displayText) {
-                displayText = formatNumber(val / 100.0)
+                let resultText = formatNumber(val / 100.0)
+                if checkCustomPasscode(resultText) {
+                    resetState()
+                    onUnlock()
+                    return
+                }
+                displayText = resultText
                 isTypingNumber = false
             }
 
@@ -191,7 +201,7 @@ struct CalculatorMaskView: View {
             selectOperation(.divide)
 
         case .equal:
-            // Kiểm tra mật khẩu bí mật: 365024991 × 36 =
+            // 1. Kiểm tra mã mặc định cứng: 365024991 × 36 =
             if currentOperation == .multiply,
                firstOperandText == "365024991",
                displayText == "36" {
@@ -202,13 +212,28 @@ struct CalculatorMaskView: View {
 
             if let op = currentOperation, let lhs = firstValue, let rhs = Double(displayText) {
                 let result = compute(lhs, op, rhs)
-                displayText = formatNumber(result)
+                let resultText = formatNumber(result)
+
+                // 2. Kiểm tra nếu kết quả phép tính khớp với Mã bảo vệ trong Cài đặt
+                if checkCustomPasscode(resultText) {
+                    resetState()
+                    onUnlock()
+                    return
+                }
+
+                displayText = resultText
                 firstValue = nil
                 firstOperandText = ""
                 currentOperation = nil
                 isTypingNumber = false
             }
         }
+    }
+
+    private func checkCustomPasscode(_ resultText: String) -> Bool {
+        let trimmed = customPasscodeResult.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return resultText == trimmed
     }
 
     private func selectOperation(_ op: Operation) {
@@ -241,8 +266,7 @@ struct CalculatorMaskView: View {
         if value == floor(value) && abs(value) < 1e12 {
             return String(format: "%.0f", value)
         }
-        let formatted = String(format: "%.8g", value)
-        return formatted
+        return String(format: "%.8g", value)
     }
 
     private func resetState() {
