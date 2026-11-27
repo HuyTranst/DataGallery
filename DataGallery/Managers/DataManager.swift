@@ -9,6 +9,7 @@ final class DataManager: ObservableObject {
 
     @Published private(set) var allItems: [MediaItem] = []
     @Published private(set) var albums: [AlbumItem] = []
+    @Published private(set) var musicFiles: [URL] = []
     @Published var isImporting: Bool = false
     @Published var importProgressText: String = ""
     @Published var lastErrorMessage: String?
@@ -21,6 +22,9 @@ final class DataManager: ObservableObject {
     private let videoExtensions: Set<String> = [
         "mp4", "mov", "m4v", "avi", "mkv", "3gp"
     ]
+    private let audioExtensions: Set<String> = [
+        "mp3", "m4a", "wav", "aac", "flac", "caf", "ogg"
+    ]
 
     /// Đường dẫn thư mục gốc `Documents/data`
     var dataDirectoryURL: URL {
@@ -28,15 +32,23 @@ final class DataManager: ObservableObject {
         return docs.appendingPathComponent("data", isDirectory: true)
     }
 
+    /// Đường dẫn thư mục nhạc `Documents/data/music`
+    var musicDirectoryURL: URL {
+        dataDirectoryURL.appendingPathComponent("music", isDirectory: true)
+    }
+
     private init() {
         ensureDataDirectoryExists()
         reloadData()
     }
 
-    /// Đảm bảo thư mục `Documents/data` luôn tồn tại
+    /// Đảm bảo thư mục `Documents/data` và `Documents/data/music` luôn tồn tại
     func ensureDataDirectoryExists() {
         if !fileManager.fileExists(atPath: dataDirectoryURL.path) {
             try? fileManager.createDirectory(at: dataDirectoryURL, withIntermediateDirectories: true)
+        }
+        if !fileManager.fileExists(atPath: musicDirectoryURL.path) {
+            try? fileManager.createDirectory(at: musicDirectoryURL, withIntermediateDirectories: true)
         }
     }
 
@@ -58,7 +70,8 @@ final class DataManager: ObservableObject {
             options: [.skipsHiddenFiles]
         ) {
             let subdirs = contents.filter { url in
-                (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                return isDir && url.lastPathComponent.lowercased() != "music"
             }.sorted {
                 $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
             }
@@ -81,6 +94,52 @@ final class DataManager: ObservableObject {
         // Sắp xếp toàn bộ theo thời gian mới nhất lên trước
         self.allItems = collectedItems.sorted { $0.createdAt > $1.createdAt }
         self.albums = collectedAlbums
+        self.musicFiles = scanMusicFiles()
+    }
+
+    private func scanMusicFiles() -> [URL] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: musicDirectoryURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        return contents.filter { url in
+            let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            return isFile && audioExtensions.contains(url.pathExtension.lowercased())
+        }.sorted {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    /// Nhập các tệp nhạc từ Document Picker vào `Documents/data/music`
+    func importMusicFiles(from urls: [URL]) {
+        ensureDataDirectoryExists()
+        for sourceURL in urls {
+            let accessing = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { sourceURL.stopAccessingSecurityScopedResource() }
+            }
+            let destURL = uniqueDestinationURL(in: musicDirectoryURL, preferredFilename: sourceURL.lastPathComponent)
+            do {
+                try fileManager.copyItem(at: sourceURL, to: destURL)
+            } catch {
+                lastErrorMessage = "Không thể chép file nhạc \(sourceURL.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+        reloadData()
+    }
+
+    /// Xóa file nhạc khỏi `Documents/data/music`
+    func deleteMusicFile(at url: URL) {
+        do {
+            try fileManager.removeItem(at: url)
+            reloadData()
+        } catch {
+            lastErrorMessage = "Không thể xóa file nhạc: \(error.localizedDescription)"
+        }
     }
 
     /// Lọc danh sách item theo album (nil = Tất cả)

@@ -1,92 +1,117 @@
 import SwiftUI
 
-/// Màn hình quản lý danh sách Album trong thư mục `data`
+/// Màn hình quản lý danh sách Album trong thư mục `data`, canh đều lưới 2 cột x 3 hàng vuông gọn
 struct AlbumsView: View {
     @EnvironmentObject private var dataManager: DataManager
 
     @State private var showingCreateAlert = false
     @State private var newAlbumName = ""
+    @State private var showingSettings = false
 
     @State private var albumToRename: AlbumItem?
     @State private var renameText = ""
 
     @State private var albumToDelete: AlbumItem?
 
+    private let horizontalPadding: CGFloat = 16
+    private let columnSpacing: CGFloat = 14
+    private let rowSpacing: CGFloat = 14
+
     private let columns = [
-        GridItem(.flexible(), spacing: 16),
-        GridItem(.flexible(), spacing: 16)
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14)
     ]
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 20) {
-                // Mục Tất cả
-                NavigationLink {
-                    GalleryGridView(album: nil)
-                } label: {
-                    AlbumCardView(
-                        title: "Tất cả",
-                        count: dataManager.allItems.count,
-                        coverItem: dataManager.allItems.first,
-                        systemIcon: "photo.stack"
-                    )
-                }
-                .buttonStyle(.plain)
+        GeometryReader { geo in
+            let maxCellWidth = (geo.size.width - horizontalPadding * 2 - columnSpacing) / 2
+            let textAreaHeight: CGFloat = 42
+            let maxImageHeight = (geo.size.height - horizontalPadding * 2 - rowSpacing * 2) / 3 - textAreaHeight
+            let squareSize = max(90, floor(min(maxCellWidth, maxImageHeight)))
 
-                // Mục Chưa phân loại (nằm ở gốc data/)
-                NavigationLink {
-                    GalleryGridView(album: nil, onlyUncategorized: true)
-                } label: {
-                    AlbumCardView(
-                        title: "Chưa phân loại",
-                        count: dataManager.uncategorizedItems.count,
-                        coverItem: dataManager.uncategorizedItems.first,
-                        systemIcon: "tray"
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // Các Album do người dùng tạo
-                ForEach(dataManager.albums) { album in
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: rowSpacing) {
+                    // Mục Tất cả
                     NavigationLink {
-                        GalleryGridView(album: album)
+                        GalleryGridView(album: nil)
                     } label: {
                         AlbumCardView(
-                            title: album.name,
-                            count: album.itemCount,
-                            coverItem: album.coverItem,
-                            systemIcon: "folder.fill"
+                            title: "Tất cả",
+                            count: dataManager.allItems.count,
+                            coverItem: dataManager.allItems.first,
+                            systemIcon: "photo.stack",
+                            squareSize: squareSize
                         )
                     }
                     .buttonStyle(.plain)
-                    .contextMenu {
-                        Button {
-                            albumToRename = album
-                            renameText = album.name
-                        } label: {
-                            Label("Đổi tên Album", systemImage: "pencil")
-                        }
 
-                        Button(role: .destructive) {
-                            albumToDelete = album
+                    // Mục Chưa phân loại (nằm ở gốc data/)
+                    NavigationLink {
+                        GalleryGridView(album: nil, onlyUncategorized: true)
+                    } label: {
+                        AlbumCardView(
+                            title: "Chưa phân loại",
+                            count: dataManager.uncategorizedItems.count,
+                            coverItem: dataManager.uncategorizedItems.first,
+                            systemIcon: "tray",
+                            squareSize: squareSize
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    // Các Album do người dùng tạo
+                    ForEach(dataManager.albums) { album in
+                        NavigationLink {
+                            GalleryGridView(album: album)
                         } label: {
-                            Label("Xóa Album", systemImage: "trash")
+                            AlbumCardView(
+                                title: album.name,
+                                count: album.itemCount,
+                                coverItem: album.coverItem,
+                                systemIcon: "folder.fill",
+                                squareSize: squareSize
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                albumToRename = album
+                                renameText = album.name
+                            } label: {
+                                Label("Đổi tên Album", systemImage: "pencil")
+                            }
+
+                            Button(role: .destructive) {
+                                albumToDelete = album
+                            } label: {
+                                Label("Xóa Album", systemImage: "trash")
+                            }
                         }
                     }
                 }
+                .padding(horizontalPadding)
             }
-            .padding(16)
         }
         .navigationTitle("Album")
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button {
                     newAlbumName = ""
                     showingCreateAlert = true
                 } label: {
                     Image(systemName: "plus")
                 }
+
+                Button {
+                    showingSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
             }
+        }
+        .sheet(isPresented: $showingSettings) {
+            SettingsView()
+                .environmentObject(dataManager)
         }
         .alert("Tạo Album mới", isPresented: $showingCreateAlert) {
             TextField("Tên album", text: $newAlbumName)
@@ -136,24 +161,27 @@ private struct AlbumCardView: View {
     let count: Int
     let coverItem: MediaItem?
     let systemIcon: String
+    let squareSize: CGFloat
 
     @State private var coverImage: UIImage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             ZStack {
                 if let coverImage {
                     Image(uiImage: coverImage)
                         .resizable()
                         .scaledToFill()
+                        .frame(width: squareSize, height: squareSize)
+                        .clipped()
                 } else {
                     Color(.secondarySystemBackground)
                     Image(systemName: systemIcon)
-                        .font(.system(size: 36))
+                        .font(.system(size: 34))
                         .foregroundColor(.secondary)
                 }
             }
-            .aspectRatio(1, contentMode: .fit)
+            .frame(width: squareSize, height: squareSize)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -169,6 +197,7 @@ private struct AlbumCardView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
+        .frame(width: squareSize, alignment: .leading)
         .task(id: coverItem?.url) {
             if let coverItem {
                 let result = await ThumbnailCache.shared.loadThumbnail(for: coverItem, targetSize: 400)

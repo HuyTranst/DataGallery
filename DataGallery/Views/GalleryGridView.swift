@@ -10,13 +10,14 @@ struct GalleryGridView: View {
     /// Nếu true, chỉ hiển thị các file chưa phân loại nằm trực tiếp ở `data/`
     var onlyUncategorized: Bool = false
 
-    @State private var columnCount: Int = 3
+    @AppStorage("gridColumnCount") private var columnCount: Int = 3
     @State private var isSelecting: Bool = false
     @State private var selectedURLs: Set<URL> = []
 
     @State private var showingPicker: Bool = false
     @State private var showingMoveSheet: Bool = false
     @State private var showingDeleteConfirm: Bool = false
+    @State private var showingSettings: Bool = false
 
     @State private var viewerContext: ViewerContext?
 
@@ -121,6 +122,12 @@ struct GalleryGridView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
                 } else {
                     Button(selectedURLs.count == displayedItems.count ? "Bỏ chọn" : "Chọn hết") {
                         if selectedURLs.count == displayedItems.count {
@@ -154,6 +161,10 @@ struct GalleryGridView: View {
                 selectedURLs.removeAll()
             }
             .environmentObject(dataManager)
+        }
+        .sheet(isPresented: $showingSettings) {
+            SettingsView()
+                .environmentObject(dataManager)
         }
         .confirmationDialog(
             "Xóa \(selectedURLs.count) mục đã chọn?",

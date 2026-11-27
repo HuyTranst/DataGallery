@@ -1,7 +1,7 @@
 import SwiftUI
 import AVFoundation
 
-/// Lớp UIView bọc AVPlayerLayer để hiển thị video mượt mà
+/// Lớp UIView bọc AVPlayerLayer để hiển thị video bung rộng theo đúng tỷ lệ gốc
 private final class PlayerLayerContainerView: UIView {
     override static var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -25,13 +25,22 @@ private struct AVPlayerSurfaceView: UIViewRepresentable {
     }
 }
 
-/// Trình phát video tùy chỉnh hỗ trợ chỉnh tốc độ phát, vòng lặp thường và vòng lặp tua ngược (ping-pong)
+/// Trình phát video tùy chỉnh: bung rộng hết màn hình theo tỷ lệ gốc, chỉnh tốc độ, vòng lặp và tua ngược kèm âm thanh
 struct VideoPlayerView: View {
     let url: URL
     let isActive: Bool
     @Binding var showControls: Bool
 
+    @AppStorage("defaultVideoSpeed") private var defaultVideoSpeed: Double = 1.0
+    @AppStorage("defaultVideoLoop") private var defaultVideoLoop: Bool = true
+    @AppStorage("defaultVideoReverseLoop") private var defaultVideoReverseLoop: Bool = false
+    @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
+
     @State private var player: AVPlayer?
+    @State private var audioPlayer: AVPlayer?
+    @State private var audioEndObserver: NSObjectProtocol?
+    @State private var currentAudioSourceURL: URL?
+
     @State private var isPlaying: Bool = false
     @State private var isMuted: Bool = false
     @State private var isLooping: Bool = true
@@ -52,10 +61,17 @@ struct VideoPlayerView: View {
 
     private let availableSpeeds: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
+    private var customMusicURL: URL? {
+        guard !selectedReverseMusicFilename.isEmpty else { return nil }
+        let fileURL = DataManager.shared.musicDirectoryURL.appendingPathComponent(selectedReverseMusicFilename)
+        return FileManager.default.fileExists(atPath: fileURL.path) ? fileURL : nil
+    }
+
     var body: some View {
         ZStack {
             if let player {
                 AVPlayerSurfaceView(player: player)
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -106,6 +122,10 @@ struct VideoPlayerView: View {
             }
         }
         .onAppear {
+            playbackSpeed = Float(defaultVideoSpeed)
+            isLooping = defaultVideoLoop
+            isReverseLoopEnabled = defaultVideoReverseLoop
+            if isReverseLoopEnabled { isLooping = true }
             setupPlayer()
         }
         .onDisappear {
@@ -121,6 +141,9 @@ struct VideoPlayerView: View {
         .onChange(of: url) { _ in
             cleanupPlayer()
             setupPlayer()
+        }
+        .onChange(of: selectedReverseMusicFilename) { _ in
+            syncAudioState()
         }
     }
 
@@ -138,10 +161,10 @@ struct VideoPlayerView: View {
                         set: { newVal in
                             stopReverseTimer()
                             isReversing = false
-                            player?.isMuted = isMuted
                             currentTime = newVal
                             let target = CMTime(seconds: newVal, preferredTimescale: 600)
                             player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                            syncAudioState()
                         }
                     ),
                     in: 0...max(duration, 0.1),
@@ -203,9 +226,9 @@ struct VideoPlayerView: View {
                             if isReversing {
                                 stopReverseTimer()
                                 isReversing = false
-                                player?.isMuted = isMuted
                             }
                         }
+                        syncAudioState()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: isLooping ? "repeat.1" : "repeat")
@@ -227,11 +250,11 @@ struct VideoPlayerView: View {
                         } else if isReversing {
                             stopReverseTimer()
                             isReversing = false
-                            player?.isMuted = isMuted
                             if isPlaying {
                                 player?.playImmediately(atRate: playbackSpeed)
                             }
                         }
+                        syncAudioState()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.left.arrow.right")
@@ -248,9 +271,7 @@ struct VideoPlayerView: View {
                     // Bật/Tắt tiếng
                     Button {
                         isMuted.toggle()
-                        if !isReversing {
-                            player?.isMuted = isMuted
-                        }
+                        syncAudioState()
                     } label: {
                         Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.title3)
@@ -269,8 +290,6 @@ struct VideoPlayerView: View {
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         let avPlayer = AVPlayer(playerItem: item)
-        avPlayer.isMuted = isMuted
-
         self.player = avPlayer
 
         Task {
@@ -304,19 +323,24 @@ struct VideoPlayerView: View {
                 avPlayer.seek(to: .zero) { _ in
                     avPlayer.playImmediately(atRate: playbackSpeed)
                     isPlaying = true
+                    syncAudioState()
                 }
             } else {
                 isPlaying = false
+                syncAudioState()
             }
         }
 
         if isActive {
             play()
+        } else {
+            syncAudioState()
         }
     }
 
     private func cleanupPlayer() {
         stopReverseTimer()
+        cleanupAudioPlayer()
         player?.pause()
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
@@ -349,26 +373,91 @@ struct VideoPlayerView: View {
         if isReversing {
             startReverseTimer()
         } else {
-            player.isMuted = isMuted
             player.playImmediately(atRate: playbackSpeed)
         }
+        syncAudioState()
     }
 
     private func pause() {
         stopReverseTimer()
         player?.pause()
+        audioPlayer?.pause()
         isPlaying = false
+    }
+
+    /// Quản lý âm thanh:
+    /// - Nếu bật Tua ngược và có file nhạc chỉ định trong Cài đặt: tắt toàn bộ tiếng video, chỉ phát file nhạc đó.
+    /// - Nếu bật Tua ngược nhưng KHÔNG có file nhạc chỉ định: khi đang tua ngược sẽ phát âm thanh xuôi từ video gốc; khi phát xuôi thì dùng tiếng video bình thường.
+    private func syncAudioState() {
+        guard let player else { return }
+
+        if isMuted || !isPlaying || !isActive {
+            player.isMuted = true
+            audioPlayer?.pause()
+            return
+        }
+
+        if isReverseLoopEnabled, let musicURL = customMusicURL {
+            player.isMuted = true
+            ensureAudioPlayer(with: musicURL)
+            audioPlayer?.isMuted = false
+            audioPlayer?.play()
+            return
+        }
+
+        if isReversing {
+            player.isMuted = true
+            ensureAudioPlayer(with: url)
+            audioPlayer?.isMuted = false
+            audioPlayer?.play()
+        } else {
+            audioPlayer?.pause()
+            player.isMuted = false
+        }
+    }
+
+    private func ensureAudioPlayer(with sourceURL: URL) {
+        if currentAudioSourceURL == sourceURL, audioPlayer != nil {
+            return
+        }
+        cleanupAudioPlayer()
+
+        let item = AVPlayerItem(url: sourceURL)
+        let bgPlayer = AVPlayer(playerItem: item)
+        audioEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { _ in
+            bgPlayer.seek(to: .zero) { _ in
+                if self.isPlaying && !self.isMuted && self.isActive {
+                    bgPlayer.play()
+                }
+            }
+        }
+        currentAudioSourceURL = sourceURL
+        audioPlayer = bgPlayer
+    }
+
+    private func cleanupAudioPlayer() {
+        audioPlayer?.pause()
+        if let audioEndObserver {
+            NotificationCenter.default.removeObserver(audioEndObserver)
+        }
+        audioEndObserver = nil
+        audioPlayer = nil
+        currentAudioSourceURL = nil
     }
 
     private func startReversePlayback() {
         guard let player else { return }
         player.pause()
-        player.isMuted = true
         isReversing = true
         isPlaying = true
         if currentTime <= 0.05 {
             currentTime = duration
         }
+        syncAudioState()
         startReverseTimer()
     }
 
@@ -385,7 +474,7 @@ struct VideoPlayerView: View {
                 // Kết thúc tua ngược -> phát xuôi bình thường để tạo vòng lặp mượt mà
                 stopReverseTimer()
                 isReversing = false
-                player?.isMuted = isMuted
+                syncAudioState()
                 player?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
                     if isPlaying {
                         player?.playImmediately(atRate: playbackSpeed)

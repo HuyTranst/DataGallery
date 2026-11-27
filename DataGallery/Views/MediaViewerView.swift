@@ -13,8 +13,9 @@ struct MediaViewerView: View {
     @State private var showingMoveSheet: Bool = false
     @State private var showingDeleteConfirm: Bool = false
 
-    // Cài đặt trình chiếu ảnh (Slideshow)
+    // Cài đặt trình chiếu ảnh (Slideshow) & Full ảnh mặc định
     @AppStorage("slideshowIntervalSeconds") private var slideshowInterval: Double = 3.0
+    @AppStorage("defaultImageFullMode") private var defaultImageFullMode: Bool = false
     @State private var isSlideshowRunning: Bool = false
     @State private var elapsedSinceLastSlide: Double = 0
     @State private var showingSlideshowSheet: Bool = false
@@ -81,6 +82,9 @@ struct MediaViewerView: View {
             }
         }
         .statusBarHidden(!showControls)
+        .onAppear {
+            isFullScreenFill = defaultImageFullMode
+        }
         .onReceive(slideshowTimer) { _ in
             guard isSlideshowRunning, currentItem?.type == .image, items.count > 1 else {
                 elapsedSinceLastSlide = 0
