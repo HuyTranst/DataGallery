@@ -1,6 +1,51 @@
 import SwiftUI
 import AVFoundation
 
+/// Thanh trượt âm lượng bọc UISlider để không bị TabView(.page) cướp cử chỉ kéo ngang
+private struct NativeVolumeSlider: UIViewRepresentable {
+    @Binding var value: Double
+    var tintColor: UIColor
+
+    func makeUIView(context: Context) -> UISlider {
+        let slider = UISlider()
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        slider.isContinuous = true
+        slider.minimumTrackTintColor = tintColor
+        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.3)
+        slider.thumbTintColor = tintColor
+        slider.value = Float(value)
+        slider.addTarget(
+            context.coordinator,
+            action: #selector(Coordinator.valueChanged(_:)),
+            for: .valueChanged
+        )
+        return slider
+    }
+
+    func updateUIView(_ uiView: UISlider, context: Context) {
+        if abs(uiView.value - Float(value)) > 0.01 && !uiView.isTracking {
+            uiView.value = Float(value)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(value: $value)
+    }
+
+    final class Coordinator: NSObject {
+        var value: Binding<Double>
+
+        init(value: Binding<Double>) {
+            self.value = value
+        }
+
+        @objc func valueChanged(_ sender: UISlider) {
+            value.wrappedValue = Double(sender.value)
+        }
+    }
+}
+
 /// Lớp UIView bọc AVPlayerLayer để hiển thị video bung rộng theo đúng tỷ lệ gốc
 private final class PlayerLayerContainerView: UIView {
     override static var layerClass: AnyClass { AVPlayerLayer.self }
@@ -502,42 +547,50 @@ struct VideoPlayerView: View {
     }
 
     private var volumeMixerPanel: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: videoOriginalVolume <= 0.01 ? "speaker.slash.fill" : "film")
-                    .foregroundColor(.white)
-                    .frame(width: 22)
+                Button {
+                    videoOriginalVolume = (videoOriginalVolume <= 0.01) ? 1.0 : 0.0
+                } label: {
+                    Image(systemName: videoOriginalVolume <= 0.01 ? "speaker.slash.fill" : "film")
+                        .foregroundColor(.white)
+                        .frame(width: 24)
+                }
                 Text("Âm thanh video")
                     .font(.caption.weight(.medium))
                     .foregroundColor(.white)
-                    .frame(width: 105, alignment: .leading)
-                Slider(value: $videoOriginalVolume, in: 0...1.0)
-                    .tint(.white)
+                    .frame(width: 102, alignment: .leading)
+                NativeVolumeSlider(value: $videoOriginalVolume, tintColor: .white)
+                    .frame(height: 30)
                 Text("\(Int((videoOriginalVolume * 100).rounded()))%")
                     .font(.caption2.monospacedDigit())
-                    .foregroundColor(.white.opacity(0.8))
+                    .foregroundColor(.white.opacity(0.85))
                     .frame(width: 36, alignment: .trailing)
             }
 
             HStack(spacing: 10) {
-                Image(systemName: overlayAudioVolume <= 0.01 ? "speaker.slash.fill" : "waveform")
-                    .foregroundColor(.yellow)
-                    .frame(width: 22)
+                Button {
+                    overlayAudioVolume = (overlayAudioVolume <= 0.01) ? 1.0 : 0.0
+                } label: {
+                    Image(systemName: overlayAudioVolume <= 0.01 ? "speaker.slash.fill" : "waveform")
+                        .foregroundColor(.yellow)
+                        .frame(width: 24)
+                }
                 Text("Giọng AI / Nhạc")
                     .font(.caption.weight(.medium))
                     .foregroundColor(.white)
-                    .frame(width: 105, alignment: .leading)
-                Slider(value: $overlayAudioVolume, in: 0...1.0)
-                    .tint(.yellow)
+                    .frame(width: 102, alignment: .leading)
+                NativeVolumeSlider(value: $overlayAudioVolume, tintColor: .systemYellow)
+                    .frame(height: 30)
                 Text("\(Int((overlayAudioVolume * 100).rounded()))%")
                     .font(.caption2.monospacedDigit())
-                    .foregroundColor(.white.opacity(0.8))
+                    .foregroundColor(.white.opacity(0.85))
                     .frame(width: 36, alignment: .trailing)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(Color.black.opacity(0.78))
+        .background(Color.black.opacity(0.82))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
