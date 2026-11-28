@@ -7,7 +7,7 @@ import coremltools as ct
 
 WEIGHTS_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth"
 WEIGHTS_PATH = "realesr-general-x4v3.pth"
-OUTPUT_MLMODEL = "DataGallery/RealESRGANx4v3.mlmodel"
+OUTPUT_MLMODEL = "DataGallery/RealESRGANx4v3.mlpackage"
 
 
 class SRVGGNetCompact(nn.Module):
@@ -53,7 +53,7 @@ def main():
 
     mlmodel = ct.convert(
         traced_model,
-        convert_to="neuralnetwork",
+        convert_to="mlprogram",
         minimum_deployment_target=ct.target.iOS15,
         inputs=[
             ct.ImageType(
