@@ -13,9 +13,18 @@ struct SettingsView: View {
     @AppStorage("defaultAutoPlayNextVideo") private var defaultAutoPlayNextVideo: Bool = false
     @AppStorage("gridColumnCount") private var gridColumnCount: Int = 3
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
+    @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
+    @AppStorage("aiVoiceProvider") private var aiVoiceProviderRaw: String = AIVoiceProvider.freeVietnamese.rawValue
+    @AppStorage("openAIAPIKey") private var openAIAPIKey: String = ""
     @AppStorage("customPasscodeResult") private var customPasscodeResult: String = ""
 
     @State private var showingAudioPicker = false
+    @State private var showingVoiceFilePicker = false
+    @State private var newVoiceTitle: String = ""
+    @State private var newVoiceText: String = ""
+    @State private var isGeneratingVoice: Bool = false
+    @State private var voiceStatusMessage: String?
+    @StateObject private var previewVoiceController = VoiceOverlayController()
 
     private let availableSpeeds: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
@@ -143,7 +152,132 @@ struct SettingsView: View {
                     Text("Nếu chọn một file nhạc tại đây, khi video bật Tua ngược toàn bộ âm thanh gốc của video sẽ tắt và chỉ phát bài nhạc đã chọn.")
                 }
 
-                // 4. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
+                // 4. Tạo & Quản lý Giọng nói AI (Lưu vào Documents/data/voices)
+                Section {
+                    Picker("Nguồn giọng AI", selection: $aiVoiceProviderRaw) {
+                        ForEach(AIVoiceProvider.allCases) { provider in
+                            Text(provider.displayName).tag(provider.rawValue)
+                        }
+                    }
+
+                    if AIVoiceProvider(rawValue: aiVoiceProviderRaw)?.requiresOpenAIKey == true {
+                        SecureField("Nhập OpenAI API Key (sk-...)", text: $openAIAPIKey)
+                    }
+
+                    TextField("Tên file giọng nói (VD: Lời chào)", text: $newVoiceTitle)
+
+                    TextEditor(text: $newVoiceText)
+                        .frame(minHeight: 90)
+                        .overlay(alignment: .topLeading) {
+                            if newVoiceText.isEmpty {
+                                Text("Nhập văn bản để AI tạo giọng nói tự nhiên...")
+                                    .foregroundColor(.secondary.opacity(0.6))
+                                    .padding(.top, 8)
+                                    .padding(.leading, 4)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+
+                    Button {
+                        generateAndSaveAIVoice()
+                    } label: {
+                        HStack {
+                            if isGeneratingVoice {
+                                ProgressView()
+                                    .padding(.trailing, 4)
+                                Text("Đang tạo giọng nói AI...")
+                            } else {
+                                Label("Tạo & Lưu file giọng nói AI", systemImage: "sparkles")
+                            }
+                        }
+                    }
+                    .disabled(isGeneratingVoice || newVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button {
+                        showingVoiceFilePicker = true
+                    } label: {
+                        Label("Thêm file giọng nói có sẵn từ Tệp", systemImage: "folder.badge.plus")
+                    }
+
+                    if let voiceStatusMessage {
+                        Text(voiceStatusMessage)
+                            .font(.caption)
+                            .foregroundColor(.blue)
+                    }
+                } header: {
+                    Text("Tạo Giọng nói AI (Lưu vào data/voices)")
+                } footer: {
+                    Text("File giọng nói AI tạo xong sẽ được lưu thành .mp3 trong thư mục data/voices để phát ngẫu nhiên khi xem video.")
+                }
+
+                // Danh sách file giọng nói AI đã lưu
+                Section {
+                    if dataManager.voiceFiles.isEmpty {
+                        Text("Chưa có file giọng nói AI nào. Hãy tạo ở mục phía trên.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Button {
+                            selectedAIVoiceFilename = "__all__"
+                        } label: {
+                            HStack {
+                                Image(systemName: "shuffle")
+                                    .foregroundColor(.purple)
+                                Text("Phát ngẫu nhiên tất cả giọng AI (\(dataManager.voiceFiles.count))")
+                                    .foregroundColor(.primary)
+                                Spacer()
+                                if selectedAIVoiceFilename == "__all__" {
+                                    Image(systemName: "checkmark")
+                                        .foregroundColor(.blue)
+                                }
+                            }
+                        }
+
+                        ForEach(dataManager.voiceFiles, id: \.self) { fileURL in
+                            let filename = fileURL.lastPathComponent
+                            HStack {
+                                Button {
+                                    selectedAIVoiceFilename = filename
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "waveform")
+                                            .foregroundColor(.purple)
+                                        Text(filename)
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if selectedAIVoiceFilename == filename {
+                                            Image(systemName: "checkmark")
+                                                .foregroundColor(.blue)
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    previewVoiceController.previewAudioFile(at: fileURL)
+                                } label: {
+                                    Image(systemName: "play.circle")
+                                        .foregroundColor(.blue)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    if selectedAIVoiceFilename == filename {
+                                        selectedAIVoiceFilename = "__all__"
+                                    }
+                                    dataManager.deleteVoiceFile(at: fileURL)
+                                } label: {
+                                    Label("Xóa", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Danh sách Giọng nói AI đã lưu")
+                }
+
+                // 5. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
                 Section {
                     HStack {
                         Text("Mã bảo vệ")
@@ -181,8 +315,45 @@ struct SettingsView: View {
                     dataManager.importMusicFiles(from: urls)
                 }
             }
+            .sheet(isPresented: $showingVoiceFilePicker) {
+                AudioPicker { urls in
+                    dataManager.importVoiceFiles(from: urls)
+                }
+            }
             .onAppear {
                 dataManager.reloadData()
+            }
+            .onDisappear {
+                previewVoiceController.stop()
+            }
+        }
+    }
+
+    private func generateAndSaveAIVoice() {
+        let provider = AIVoiceProvider(rawValue: aiVoiceProviderRaw) ?? .freeVietnamese
+        isGeneratingVoice = true
+        voiceStatusMessage = nil
+
+        Task {
+            do {
+                let data = try await AIVoiceGenerator.generateAudioData(
+                    text: newVoiceText,
+                    provider: provider,
+                    openAIKey: openAIAPIKey
+                )
+                let savedURL = try dataManager.saveVoiceFile(data: data, preferredName: newVoiceTitle)
+                await MainActor.run {
+                    isGeneratingVoice = false
+                    voiceStatusMessage = "Đã lưu: \(savedURL.lastPathComponent)"
+                    newVoiceTitle = ""
+                    newVoiceText = ""
+                    previewVoiceController.previewAudioFile(at: savedURL)
+                }
+            } catch {
+                await MainActor.run {
+                    isGeneratingVoice = false
+                    voiceStatusMessage = "Lỗi: \(error.localizedDescription)"
+                }
             }
         }
     }

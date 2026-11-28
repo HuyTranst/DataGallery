@@ -136,9 +136,11 @@ struct VideoPlayerView: View {
     @AppStorage("defaultVideoReverseLoop") private var defaultVideoReverseLoop: Bool = false
     @AppStorage("defaultAutoPlayNextVideo") private var defaultAutoPlayNextVideo: Bool = false
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
+    @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
     @AppStorage("videoVoiceText") private var videoVoiceText: String = ""
     @AppStorage("videoVoiceEnabled") private var videoVoiceEnabled: Bool = false
 
+    @EnvironmentObject private var dataManager: DataManager
     @StateObject private var voiceController = VoiceOverlayController()
     @State private var showingVoiceSheet: Bool = false
 
@@ -249,6 +251,11 @@ struct VideoPlayerView: View {
                 play()
             }
         }
+        .onChange(of: isPlaying) { playing in
+            if !playing {
+                voiceController.stop()
+            }
+        }
         .onChange(of: url) { _ in
             cleanupPlayer()
             setupPlayer()
@@ -262,12 +269,23 @@ struct VideoPlayerView: View {
         .onChange(of: videoVoiceText) { _ in
             syncVoiceState()
         }
+        .onChange(of: selectedAIVoiceFilename) { _ in
+            syncVoiceState()
+        }
         .sheet(isPresented: $showingVoiceSheet) {
             VoiceTextEditorSheet(
                 voiceText: $videoVoiceText,
                 isVoiceEnabled: $videoVoiceEnabled,
-                onPreview: { text in
+                selectedAIVoiceFilename: $selectedAIVoiceFilename,
+                voiceFiles: dataManager.voiceFiles,
+                onPreviewText: { text in
                     voiceController.previewSpeak(text: text)
+                },
+                onPreviewFile: { url in
+                    voiceController.previewAudioFile(at: url)
+                },
+                onStopPreview: {
+                    voiceController.stop()
                 }
             )
         }
@@ -425,19 +443,20 @@ struct VideoPlayerView: View {
                         .clipShape(Capsule())
                     }
 
-                    // Nút thêm giọng nói đọc văn bản (nữ dịu dàng, phát ngẫu nhiên song song với nhạc)
+                    // Nút thêm giọng nói đọc văn bản / giọng AI (phát ngẫu nhiên song song với nhạc)
+                    let voiceHasSource = !selectedVoiceURLs.isEmpty || !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button {
                         showingVoiceSheet = true
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "waveform" : "text.bubble")
+                            Image(systemName: videoVoiceEnabled && voiceHasSource ? "waveform" : "text.bubble")
                             Text("Giọng nói")
                                 .font(.subheadline.weight(.semibold))
                         }
-                        .foregroundColor(videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .black : .white)
+                        .foregroundColor(videoVoiceEnabled && voiceHasSource ? .black : .white)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.white : Color.white.opacity(0.18))
+                        .background(videoVoiceEnabled && voiceHasSource ? Color.white : Color.white.opacity(0.18))
                         .clipShape(Capsule())
                     }
 
@@ -495,6 +514,7 @@ struct VideoPlayerView: View {
             } else if isAutoPlayNext {
                 isPlaying = false
                 syncAudioState()
+                voiceController.stop()
                 onVideoFinished?()
             } else if isLooping {
                 avPlayer.seek(to: .zero) { _ in
@@ -505,6 +525,7 @@ struct VideoPlayerView: View {
             } else {
                 isPlaying = false
                 syncAudioState()
+                voiceController.stop()
             }
         }
 
@@ -565,9 +586,30 @@ struct VideoPlayerView: View {
         isPlaying = false
     }
 
+    private var selectedVoiceURLs: [URL] {
+        let all = dataManager.voiceFiles
+        guard !all.isEmpty else { return [] }
+        if selectedAIVoiceFilename == "__all__" {
+            return all
+        }
+        if selectedAIVoiceFilename == "__text_only__" {
+            return []
+        }
+        if let match = all.first(where: { $0.lastPathComponent == selectedAIVoiceFilename }) {
+            return [match]
+        }
+        return all
+    }
+
     private func syncVoiceState() {
-        if isPlaying && isActive && videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            voiceController.startRandomSchedule(text: videoVoiceText, videoDuration: duration)
+        let hasText = !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let aiFiles = selectedVoiceURLs
+        if isPlaying && isActive && videoVoiceEnabled && (!aiFiles.isEmpty || hasText) {
+            voiceController.startRandomSchedule(
+                voiceFiles: aiFiles,
+                fallbackText: videoVoiceText,
+                videoDuration: duration
+            )
         } else {
             voiceController.stop()
         }
@@ -724,11 +766,15 @@ struct VideoPlayerView: View {
     }
 }
 
-/// Khung nhập văn bản để chuyển thành giọng nói nữ dịu dàng phát ngẫu nhiên trong lúc xem video
+/// Khung chọn giọng nói AI đã tạo hoặc nhập văn bản để phát ngẫu nhiên trong lúc xem video
 private struct VoiceTextEditorSheet: View {
     @Binding var voiceText: String
     @Binding var isVoiceEnabled: Bool
-    var onPreview: (String) -> Void
+    @Binding var selectedAIVoiceFilename: String
+    let voiceFiles: [URL]
+    var onPreviewText: (String) -> Void
+    var onPreviewFile: (URL) -> Void
+    var onStopPreview: () -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -740,38 +786,98 @@ private struct VoiceTextEditorSheet: View {
                 }
 
                 Section {
-                    TextEditor(text: $voiceText)
-                        .frame(minHeight: 160)
+                    if voiceFiles.isEmpty {
+                        Text("Chưa có file giọng nói AI nào. Bạn có thể vào Cài đặt (bánh răng ⚙️) để tạo file giọng nói AI mượt mà và lưu vào thư mục data/voices.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Button {
+                            selectedAIVoiceFilename = "__all__"
+                        } label: {
+                            HStack {
+                                Image(systemName: "shuffle")
+                                    .foregroundColor(.purple)
+                                Text("Phát ngẫu nhiên từ tất cả giọng AI (\(voiceFiles.count))")
+                                    .foregroundColor(.primary)
+                                Spacer()
+                                if selectedAIVoiceFilename == "__all__" {
+                                    Image(systemName: "checkmark")
+                                        .foregroundColor(.blue)
+                                }
+                            }
+                        }
+
+                        ForEach(voiceFiles, id: \.self) { fileURL in
+                            let filename = fileURL.lastPathComponent
+                            HStack {
+                                Button {
+                                    selectedAIVoiceFilename = filename
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "waveform")
+                                            .foregroundColor(.purple)
+                                        Text(filename)
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if selectedAIVoiceFilename == filename {
+                                            Image(systemName: "checkmark")
+                                                .foregroundColor(.blue)
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    onPreviewFile(fileURL)
+                                } label: {
+                                    Image(systemName: "play.circle")
+                                        .foregroundColor(.blue)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+
+                    Button {
+                        selectedAIVoiceFilename = "__text_only__"
+                    } label: {
+                        HStack {
+                            Image(systemName: "text.bubble")
+                                .foregroundColor(.blue)
+                            Text("Dùng văn bản đọc trực tiếp bên dưới")
+                                .foregroundColor(.primary)
+                            Spacer()
+                            if selectedAIVoiceFilename == "__text_only__" || voiceFiles.isEmpty {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.blue)
+                            }
+                        }
+                    }
                 } header: {
-                    Text("Nội dung văn bản")
-                } footer: {
-                    Text("Mẹo: Nếu nhập nhiều dòng, mỗi lần phát ứng dụng sẽ chọn ngẫu nhiên một câu để đọc bằng giọng nữ dịu dàng song song với nhạc và video.")
+                    Text("Chọn nguồn Giọng nói AI")
                 }
 
                 Section {
+                    TextEditor(text: $voiceText)
+                        .frame(minHeight: 120)
+
                     Button {
-                        onPreview(voiceText)
+                        onPreviewText(voiceText)
                     } label: {
-                        Label("Nghe thử giọng nữ dịu dàng", systemImage: "play.circle.fill")
+                        Label("Nghe thử văn bản trực tiếp", systemImage: "play.circle.fill")
                     }
                     .disabled(voiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    if !voiceText.isEmpty {
-                        Button(role: .destructive) {
-                            voiceText = ""
-                            isVoiceEnabled = false
-                        } label: {
-                            Label("Xóa văn bản", systemImage: "trash")
-                        }
-                    }
+                } header: {
+                    Text("Văn bản đọc trực tiếp (dự phòng)")
                 }
             }
-            .navigationTitle("Thêm giọng nói")
+            .navigationTitle("Giọng nói khi xem video")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Xong") {
-                        if !voiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        onStopPreview()
+                        if !voiceFiles.isEmpty || !voiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             isVoiceEnabled = true
                         }
                         dismiss()

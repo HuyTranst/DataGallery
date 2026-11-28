@@ -11,6 +11,7 @@ final class DataManager: ObservableObject {
     @Published private(set) var allItems: [MediaItem] = []
     @Published private(set) var albums: [AlbumItem] = []
     @Published private(set) var musicFiles: [URL] = []
+    @Published private(set) var voiceFiles: [URL] = []
     @Published var isImporting: Bool = false
     @Published var importProgressText: String = ""
     @Published var lastErrorMessage: String?
@@ -38,18 +39,26 @@ final class DataManager: ObservableObject {
         dataDirectoryURL.appendingPathComponent("music", isDirectory: true)
     }
 
+    /// Đường dẫn thư mục giọng nói AI `Documents/data/voices`
+    var voicesDirectoryURL: URL {
+        dataDirectoryURL.appendingPathComponent("voices", isDirectory: true)
+    }
+
     private init() {
         ensureDataDirectoryExists()
         reloadData()
     }
 
-    /// Đảm bảo thư mục `Documents/data` và `Documents/data/music` luôn tồn tại
+    /// Đảm bảo thư mục `Documents/data`, `music` và `voices` luôn tồn tại
     func ensureDataDirectoryExists() {
         if !fileManager.fileExists(atPath: dataDirectoryURL.path) {
             try? fileManager.createDirectory(at: dataDirectoryURL, withIntermediateDirectories: true)
         }
         if !fileManager.fileExists(atPath: musicDirectoryURL.path) {
             try? fileManager.createDirectory(at: musicDirectoryURL, withIntermediateDirectories: true)
+        }
+        if !fileManager.fileExists(atPath: voicesDirectoryURL.path) {
+            try? fileManager.createDirectory(at: voicesDirectoryURL, withIntermediateDirectories: true)
         }
     }
 
@@ -72,7 +81,8 @@ final class DataManager: ObservableObject {
         ) {
             let subdirs = contents.filter { url in
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                return isDir && url.lastPathComponent.lowercased() != "music"
+                let lowerName = url.lastPathComponent.lowercased()
+                return isDir && lowerName != "music" && lowerName != "voices"
             }.sorted {
                 $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
             }
@@ -95,12 +105,13 @@ final class DataManager: ObservableObject {
         // Sắp xếp toàn bộ theo thời gian mới nhất lên trước
         self.allItems = collectedItems.sorted { $0.createdAt > $1.createdAt }
         self.albums = collectedAlbums
-        self.musicFiles = scanMusicFiles()
+        self.musicFiles = scanAudioFiles(in: musicDirectoryURL)
+        self.voiceFiles = scanAudioFiles(in: voicesDirectoryURL)
     }
 
-    private func scanMusicFiles() -> [URL] {
+    private func scanAudioFiles(in directory: URL) -> [URL] {
         guard let contents = try? fileManager.contentsOfDirectory(
-            at: musicDirectoryURL,
+            at: directory,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) else {
@@ -112,6 +123,46 @@ final class DataManager: ObservableObject {
             return isFile && audioExtensions.contains(url.pathExtension.lowercased())
         }.sorted {
             $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    /// Lưu dữ liệu file giọng nói AI (`.mp3`) vào `Documents/data/voices`
+    func saveVoiceFile(data: Data, preferredName: String) throws -> URL {
+        ensureDataDirectoryExists()
+        let cleaned = sanitizeFolderName(preferredName)
+        let baseName = cleaned.isEmpty ? "voice_\(Int(Date().timeIntervalSince1970))" : cleaned
+        let filename = baseName.lowercased().hasSuffix(".mp3") ? baseName : "\(baseName).mp3"
+        let destURL = uniqueDestinationURL(in: voicesDirectoryURL, preferredFilename: filename)
+        try data.write(to: destURL, options: .atomic)
+        reloadData()
+        return destURL
+    }
+
+    /// Nhập các tệp giọng nói có sẵn vào `Documents/data/voices`
+    func importVoiceFiles(from urls: [URL]) {
+        ensureDataDirectoryExists()
+        for sourceURL in urls {
+            let accessing = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { sourceURL.stopAccessingSecurityScopedResource() }
+            }
+            let destURL = uniqueDestinationURL(in: voicesDirectoryURL, preferredFilename: sourceURL.lastPathComponent)
+            do {
+                try fileManager.copyItem(at: sourceURL, to: destURL)
+            } catch {
+                lastErrorMessage = "Không thể chép file giọng nói \(sourceURL.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+        reloadData()
+    }
+
+    /// Xóa file giọng nói khỏi `Documents/data/voices`
+    func deleteVoiceFile(at url: URL) {
+        do {
+            try fileManager.removeItem(at: url)
+            reloadData()
+        } catch {
+            lastErrorMessage = "Không thể xóa file giọng nói: \(error.localizedDescription)"
         }
     }
 

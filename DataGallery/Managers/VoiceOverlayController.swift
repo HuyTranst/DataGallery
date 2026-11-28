@@ -1,14 +1,17 @@
 import Foundation
 import AVFoundation
 
-/// Điều khiển chuyển văn bản thành giọng nói nữ dịu dàng và phát ngẫu nhiên theo thời lượng video (song song với nhạc/video)
-final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+/// Điều khiển phát giọng nói AI (file từ `data/voices`) hoặc đọc văn bản ngẫu nhiên theo thời lượng video, trộn âm song song với nhạc nền
+final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     @Published var isSpeaking: Bool = false
 
     private let synthesizer = AVSpeechSynthesizer()
+    private var audioPlayer: AVAudioPlayer?
     private var scheduleTimer: Timer?
     private var isActiveSession: Bool = false
-    private var currentText: String = ""
+
+    private var voiceFileURLs: [URL] = []
+    private var fallbackText: String = ""
     private var videoDuration: Double = 10.0
 
     override init() {
@@ -17,27 +20,35 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
     }
 
     /// Kích hoạt phát giọng nói ngẫu nhiên trong lúc video đang chạy
-    func startRandomSchedule(text: String, videoDuration: Double) {
-        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else {
+    /// - Parameters:
+    ///   - voiceFiles: Danh sách file giọng nói AI đã chọn (rỗng nếu dùng đọc văn bản trực tiếp)
+    ///   - fallbackText: Văn bản đọc trực tiếp nếu không dùng file giọng AI
+    ///   - videoDuration: Thời lượng video để phân bổ ngẫu nhiên
+    func startRandomSchedule(voiceFiles: [URL], fallbackText: String, videoDuration: Double) {
+        let cleanedText = fallbackText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !voiceFiles.isEmpty || !cleanedText.isEmpty else {
             stop()
             return
         }
 
         configureAudioSessionForMixing()
-        self.currentText = cleaned
+        self.voiceFileURLs = voiceFiles
+        self.fallbackText = cleanedText
         self.videoDuration = max(videoDuration, 3.0)
         self.isActiveSession = true
 
-        // Phát lần đầu sau một khoảng trễ ngẫu nhiên ngắn (0.5s - 2.5s)
-        scheduleNextUtterance(initialDelay: Double.random(in: 0.5...min(2.5, max(0.8, self.videoDuration * 0.3))))
+        scheduleNextUtterance(initialDelay: Double.random(in: 0.4...min(2.2, max(0.7, self.videoDuration * 0.25))))
     }
 
-    /// Dừng ngay lập tức việc đọc và hủy lịch hẹn
+    /// Dừng ngay lập tức việc phát giọng nói (cả AI file và TTS) và hủy lịch hẹn
     func stop() {
         isActiveSession = false
         scheduleTimer?.invalidate()
         scheduleTimer = nil
+
+        audioPlayer?.stop()
+        audioPlayer = nil
+
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -46,14 +57,19 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
         }
     }
 
-    /// Nghe thử ngay lập tức
+    /// Nghe thử một file giọng nói AI
+    func previewAudioFile(at url: URL) {
+        stop()
+        configureAudioSessionForMixing()
+        playAudioFile(url)
+    }
+
+    /// Nghe thử đọc văn bản trực tiếp
     func previewSpeak(text: String) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
+        stop()
         configureAudioSessionForMixing()
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
         speakUtterance(text: pickRandomSegment(from: cleaned))
     }
 
@@ -61,7 +77,6 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
         scheduleTimer?.invalidate()
         guard isActiveSession else { return }
 
-        // Tính khoảng nghỉ ngẫu nhiên theo thời lượng video để phân bố tự nhiên
         let delay: Double
         if let initialDelay {
             delay = initialDelay
@@ -73,11 +88,39 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
 
         scheduleTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             guard let self, self.isActiveSession else { return }
-            if !self.synthesizer.isSpeaking {
-                let segment = self.pickRandomSegment(from: self.currentText)
-                self.speakUtterance(text: segment)
-            } else {
+
+            let currentlyPlaying = (self.audioPlayer?.isPlaying == true) || self.synthesizer.isSpeaking
+            if currentlyPlaying {
                 self.scheduleNextUtterance(initialDelay: 1.5)
+                return
+            }
+
+            if let fileURL = self.voiceFileURLs.randomElement() {
+                self.playAudioFile(fileURL)
+            } else if !self.fallbackText.isEmpty {
+                let segment = self.pickRandomSegment(from: self.fallbackText)
+                self.speakUtterance(text: segment)
+            }
+        }
+    }
+
+    private func playAudioFile(_ url: URL) {
+        do {
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.delegate = self
+            player.volume = 1.0
+            player.prepareToPlay()
+            self.audioPlayer = player
+            DispatchQueue.main.async {
+                self.isSpeaking = true
+            }
+            player.play()
+        } catch {
+            DispatchQueue.main.async {
+                self.isSpeaking = false
+            }
+            if isActiveSession {
+                scheduleNextUtterance(initialDelay: 2.0)
             }
         }
     }
@@ -97,7 +140,6 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
     private func speakUtterance(text: String) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = selectGentleFemaleVietnameseVoice()
-        // Tốc độ chậm nhẹ & cao độ dịu dàng
         utterance.rate = 0.45
         utterance.pitchMultiplier = 1.08
         utterance.volume = 1.0
@@ -127,6 +169,17 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try? session.setActive(true)
+    }
+
+    // MARK: - AVAudioPlayerDelegate
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async {
+            self.isSpeaking = false
+        }
+        if isActiveSession {
+            scheduleNextUtterance()
+        }
     }
 
     // MARK: - AVSpeechSynthesizerDelegate
