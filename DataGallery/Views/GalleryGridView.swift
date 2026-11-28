@@ -155,13 +155,15 @@ struct GalleryGridView: View {
                         Image(systemName: "gearshape")
                     }
                 } else {
-                    Button(selectedURLs.count == displayedItems.count ? "Bỏ chọn" : "Chọn hết") {
-                        if selectedURLs.count == displayedItems.count {
-                            selectedURLs.removeAll()
-                        } else {
-                            selectedURLs = Set(displayedItems.map(\.url))
-                        }
+                    Button("Chọn tất cả") {
+                        selectedURLs = Set(displayedItems.map(\.url))
                     }
+                    .disabled(selectedURLs.count == displayedItems.count)
+
+                    Button("Bỏ chọn") {
+                        selectedURLs.removeAll()
+                    }
+                    .disabled(selectedURLs.isEmpty)
 
                     Button {
                         isSelecting = false
