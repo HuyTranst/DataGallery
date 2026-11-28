@@ -11,6 +11,8 @@ struct SettingsView: View {
     @AppStorage("defaultVideoLoop") private var defaultVideoLoop: Bool = true
     @AppStorage("defaultVideoReverseLoop") private var defaultVideoReverseLoop: Bool = false
     @AppStorage("defaultAutoPlayNextVideo") private var defaultAutoPlayNextVideo: Bool = false
+    @AppStorage("duckedVideoVolume") private var duckedVideoVolume: Double = 0.6
+    @AppStorage("overlayAudioVolume") private var overlayAudioVolume: Double = 1.0
     @AppStorage("gridColumnCount") private var gridColumnCount: Int = 3
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
@@ -86,8 +88,32 @@ struct SettingsView: View {
                                 defaultVideoLoop = false
                             }
                         }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Âm thanh gốc khi phát kèm giọng AI / nhạc")
+                            Spacer()
+                            Text("\(Int((duckedVideoVolume * 100).rounded()))%")
+                                .foregroundColor(.blue)
+                                .fontWeight(.semibold)
+                        }
+                        Slider(value: $duckedVideoVolume, in: 0...1.0, step: 0.05)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Âm thanh giọng nói AI / nhạc phát kèm")
+                            Spacer()
+                            Text("\(Int((overlayAudioVolume * 100).rounded()))%")
+                                .foregroundColor(.blue)
+                                .fontWeight(.semibold)
+                        }
+                        Slider(value: $overlayAudioVolume, in: 0...1.0, step: 0.05)
+                    }
                 } header: {
                     Text("Trình phát Video")
+                } footer: {
+                    Text("Khi video không phát kèm giọng nói AI hoặc nhạc, âm thanh gốc tự động phát ở mức 100%.")
                 }
 
                 // 3. Nhạc nền từ Documents/data/music khi bật Tua ngược

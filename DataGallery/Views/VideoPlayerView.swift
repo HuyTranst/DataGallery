@@ -1,48 +1,47 @@
 import SwiftUI
 import AVFoundation
 
-/// Thanh trượt âm lượng bọc UISlider để không bị TabView(.page) cướp cử chỉ kéo ngang
-private struct NativeVolumeSlider: UIViewRepresentable {
+/// Thanh trượt tùy chỉnh dùng `.highPriorityGesture(DragGesture(minimumDistance: 0))`
+/// để chạm hoặc kéo mượt mà ngay bên trong TabView(.page) mà không bị cướp cử chỉ vuốt trang.
+private struct InteractiveTouchSlider: View {
     @Binding var value: Double
-    var tintColor: UIColor
+    var tintColor: Color
 
-    func makeUIView(context: Context) -> UISlider {
-        let slider = UISlider()
-        slider.minimumValue = 0
-        slider.maximumValue = 1
-        slider.isContinuous = true
-        slider.minimumTrackTintColor = tintColor
-        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.3)
-        slider.thumbTintColor = tintColor
-        slider.value = Float(value)
-        slider.addTarget(
-            context.coordinator,
-            action: #selector(Coordinator.valueChanged(_:)),
-            for: .valueChanged
-        )
-        return slider
-    }
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let clamped = min(max(value, 0), 1)
+            let thumbSize: CGFloat = 22
+            let trackHeight: CGFloat = 5
+            let usableWidth = max(1, width - thumbSize)
+            let xPos = CGFloat(clamped) * usableWidth
 
-    func updateUIView(_ uiView: UISlider, context: Context) {
-        if abs(uiView.value - Float(value)) > 0.01 && !uiView.isTracking {
-            uiView.value = Float(value)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(height: trackHeight)
+
+                Capsule()
+                    .fill(tintColor)
+                    .frame(width: max(trackHeight, xPos + thumbSize * 0.5), height: trackHeight)
+
+                Circle()
+                    .fill(tintColor)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .offset(x: xPos)
+            }
+            .frame(height: geo.size.height)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        let ratio = (gesture.location.x - thumbSize * 0.5) / usableWidth
+                        value = min(max(Double(ratio), 0.0), 1.0)
+                    }
+            )
         }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(value: $value)
-    }
-
-    final class Coordinator: NSObject {
-        var value: Binding<Double>
-
-        init(value: Binding<Double>) {
-            self.value = value
-        }
-
-        @objc func valueChanged(_ sender: UISlider) {
-            value.wrappedValue = Double(sender.value)
-        }
+        .frame(height: 32)
     }
 }
 
@@ -184,13 +183,15 @@ struct VideoPlayerView: View {
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
     @AppStorage("videoVoiceText") private var videoVoiceText: String = ""
     @AppStorage("videoVoiceEnabled") private var videoVoiceEnabled: Bool = false
-    @AppStorage("videoOriginalVolume") private var videoOriginalVolume: Double = 1.0
+    @AppStorage("duckedVideoVolume") private var duckedVideoVolume: Double = 0.6
     @AppStorage("overlayAudioVolume") private var overlayAudioVolume: Double = 1.0
 
     @EnvironmentObject private var dataManager: DataManager
     @StateObject private var voiceController = VoiceOverlayController()
     @State private var showingVoiceSheet: Bool = false
     @State private var showVolumeMixer: Bool = false
+    @State private var sessionVideoVolume: Double = 1.0
+    @State private var didManuallyAdjustVideoVolume: Bool = false
 
     @State private var player: AVPlayer?
     @State private var audioPlayer: AVPlayer?
@@ -216,6 +217,13 @@ struct VideoPlayerView: View {
     @State private var pendingReverseTime: Double?
 
     private let availableSpeeds: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+
+    private var hasOverlayAudio: Bool {
+        let hasVoiceSource = !selectedVoiceURLs.isEmpty || !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let voiceActive = videoVoiceEnabled && hasVoiceSource
+        let customMusicActive = isReverseLoopEnabled && (customMusicURL != nil)
+        return voiceActive || customMusicActive
+    }
 
     private var customMusicURL: URL? {
         guard !selectedReverseMusicFilename.isEmpty else { return nil }
@@ -288,17 +296,24 @@ struct VideoPlayerView: View {
             isLooping = defaultVideoLoop
             isReverseLoopEnabled = defaultVideoReverseLoop
             isAutoPlayNext = defaultAutoPlayNextVideo
-            voiceController.setVolume(Float(overlayAudioVolume))
             if isReverseLoopEnabled {
                 isLooping = true
                 isAutoPlayNext = false
             } else if isAutoPlayNext {
                 isLooping = false
             }
+            didManuallyAdjustVideoVolume = false
+            sessionVideoVolume = hasOverlayAudio ? duckedVideoVolume : 1.0
+            voiceController.setVolume(Float(overlayAudioVolume))
             setupPlayer()
         }
-        .onChange(of: videoOriginalVolume) { _ in
+        .onChange(of: sessionVideoVolume) { _ in
             syncAudioState()
+        }
+        .onChange(of: duckedVideoVolume) { newVal in
+            if !didManuallyAdjustVideoVolume && hasOverlayAudio {
+                sessionVideoVolume = newVal
+            }
         }
         .onChange(of: overlayAudioVolume) { newVol in
             audioPlayer?.volume = Float(newVol)
@@ -329,12 +344,15 @@ struct VideoPlayerView: View {
         }
         .onChange(of: videoVoiceEnabled) { _ in
             syncVoiceState()
+            syncAudioState()
         }
         .onChange(of: videoVoiceText) { _ in
             syncVoiceState()
+            syncAudioState()
         }
         .onChange(of: selectedAIVoiceFilename) { _ in
             syncVoiceState()
+            syncAudioState()
         }
         .sheet(isPresented: $showingVoiceSheet) {
             VoiceTextEditorSheet(
@@ -530,7 +548,7 @@ struct VideoPlayerView: View {
                             showVolumeMixer.toggle()
                         }
                     } label: {
-                        let allMuted = videoOriginalVolume <= 0.01 && overlayAudioVolume <= 0.01
+                        let allMuted = sessionVideoVolume <= 0.01 && overlayAudioVolume <= 0.01
                         Image(systemName: allMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.title3)
                             .foregroundColor(showVolumeMixer ? .black : .white)
@@ -550,9 +568,10 @@ struct VideoPlayerView: View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Button {
-                    videoOriginalVolume = (videoOriginalVolume <= 0.01) ? 1.0 : 0.0
+                    didManuallyAdjustVideoVolume = true
+                    sessionVideoVolume = (sessionVideoVolume <= 0.01) ? (hasOverlayAudio ? duckedVideoVolume : 1.0) : 0.0
                 } label: {
-                    Image(systemName: videoOriginalVolume <= 0.01 ? "speaker.slash.fill" : "film")
+                    Image(systemName: sessionVideoVolume <= 0.01 ? "speaker.slash.fill" : "film")
                         .foregroundColor(.white)
                         .frame(width: 24)
                 }
@@ -560,9 +579,17 @@ struct VideoPlayerView: View {
                     .font(.caption.weight(.medium))
                     .foregroundColor(.white)
                     .frame(width: 102, alignment: .leading)
-                NativeVolumeSlider(value: $videoOriginalVolume, tintColor: .white)
-                    .frame(height: 30)
-                Text("\(Int((videoOriginalVolume * 100).rounded()))%")
+                InteractiveTouchSlider(
+                    value: Binding(
+                        get: { sessionVideoVolume },
+                        set: { newVal in
+                            didManuallyAdjustVideoVolume = true
+                            sessionVideoVolume = newVal
+                        }
+                    ),
+                    tintColor: .white
+                )
+                Text("\(Int((sessionVideoVolume * 100).rounded()))%")
                     .font(.caption2.monospacedDigit())
                     .foregroundColor(.white.opacity(0.85))
                     .frame(width: 36, alignment: .trailing)
@@ -580,8 +607,7 @@ struct VideoPlayerView: View {
                     .font(.caption.weight(.medium))
                     .foregroundColor(.white)
                     .frame(width: 102, alignment: .leading)
-                NativeVolumeSlider(value: $overlayAudioVolume, tintColor: .systemYellow)
-                    .frame(height: 30)
+                InteractiveTouchSlider(value: $overlayAudioVolume, tintColor: .yellow)
                 Text("\(Int((overlayAudioVolume * 100).rounded()))%")
                     .font(.caption2.monospacedDigit())
                     .foregroundColor(.white.opacity(0.85))
@@ -732,12 +758,19 @@ struct VideoPlayerView: View {
     }
 
     /// Quản lý âm thanh theo 2 thanh trượt âm lượng:
-    /// - `videoOriginalVolume`: Âm thanh gốc của video
-    /// - `overlayAudioVolume`: Âm thanh giọng nói AI và nhạc phát kèm
+    /// - Khi phát kèm giọng AI hoặc nhạc: mặc định giảm âm thanh gốc còn `duckedVideoVolume` (60%) và giọng AI/nhạc `overlayAudioVolume` (100%).
+    /// - Khi không phát kèm giọng AI hoặc nhạc: tự động bật lại 100% âm thanh gốc.
     private func syncAudioState() {
         guard let player else { return }
 
-        let origVol = Float(videoOriginalVolume)
+        if !didManuallyAdjustVideoVolume {
+            let autoTarget = hasOverlayAudio ? duckedVideoVolume : 1.0
+            if abs(sessionVideoVolume - autoTarget) > 0.005 {
+                sessionVideoVolume = autoTarget
+            }
+        }
+
+        let origVol = Float(sessionVideoVolume)
         let extraVol = Float(overlayAudioVolume)
         voiceController.setVolume(extraVol)
 
