@@ -3,16 +3,26 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreML
 
+/// Điểm cần xóa mụn / nốt ruồi / vết dơ (tọa độ chuẩn hóa 0...1 tính từ góc trên-trái)
+struct HealingSpot: Equatable, Identifiable {
+    let id = UUID()
+    let normalizedX: CGFloat
+    let normalizedY: CGFloat
+    let radiusRatio: CGFloat // Tỷ lệ bán kính so với cạnh nhỏ của ảnh
+}
+
 /// Bộ thông số chỉnh sửa ảnh
 struct ImageEditSettings: Equatable {
     var sharpness: Double = 0.0      // 0.0 ... 2.0
     var denoise: Double = 0.0        // 0.0 ... 1.0
+    var skinSmooth: Double = 0.0     // 0.0 ... 1.0 (Làm đẹp, mịn da giữ nét cạnh)
     var brightness: Double = 0.0     // -0.3 ... 0.3
     var contrast: Double = 1.0       // 0.6 ... 1.6
     var saturation: Double = 1.0     // 0.0 ... 1.8
     var upscaleFactor: Double = 1.0  // 1.0, 2.0, 4.0
     var autoEnhance: Bool = false
     var useCoreMLRealESRGAN: Bool = false
+    var healingSpots: [HealingSpot] = []
 }
 
 /// Bộ xử lý ảnh tốc độ cao bằng Core Image (Metal GPU) và CoreML Real-ESRGAN (Neural Engine) chạy 100% local trên iPhone
@@ -201,6 +211,16 @@ final class ImageEnhancer {
                 }
             }
 
+            // 1.5. Xóa mụn, nốt ruồi, vết dơ theo các điểm người dùng chạm
+            if !settings.healingSpots.isEmpty {
+                ciImage = Self.applyHealingSpots(settings.healingSpots, to: ciImage)
+            }
+
+            // 1.8. Làm đẹp, mịn da thông minh (giữ nguyên đường nét mắt/môi/tóc)
+            if settings.skinSmooth > 0.01 {
+                ciImage = Self.applySkinSmoothing(amount: settings.skinSmooth, to: ciImage)
+            }
+
             if settings.denoise > 0.01 {
                 let nr = CIFilter.noiseReduction()
                 nr.inputImage = ciImage
@@ -244,6 +264,131 @@ final class ImageEnhancer {
             }
             return UIImage(cgImage: cgImage, scale: 1.0, orientation: .up)
         }.value
+    }
+
+    // MARK: - Xóa mụn / vết dơ & Làm đẹp mịn da (CoreImage GPU)
+
+    /// Xóa mụn, nốt ruồi, vết dơ bằng cách lấy mẫu vùng sạch xung quanh và hòa trộn viền mượt (radial feather)
+    private static func applyHealingSpots(_ spots: [HealingSpot], to input: CIImage) -> CIImage {
+        let extent = input.extent
+        guard extent.width > 0, extent.height > 0 else { return input }
+        let minDim = min(extent.width, extent.height)
+        var current = input
+
+        for spot in spots {
+            let cx = extent.minX + spot.normalizedX * extent.width
+            // CIImage có trục Y hướng lên, ngược với UIKit/SwiftUI
+            let cy = extent.minY + (1.0 - spot.normalizedY) * extent.height
+            let radius = max(6.0, spot.radiusRatio * minDim)
+            let sampleOffset = radius * 1.45
+
+            // Pha trộn 4 hướng xung quanh (trên, dưới, trái, phải) để lấy nền da/môi trường tự nhiên nhất
+            let offsets: [(CGFloat, CGFloat)] = [
+                (sampleOffset, 0),
+                (-sampleOffset, 0),
+                (0, sampleOffset),
+                (0, -sampleOffset)
+            ]
+
+            var blendedPatch: CIImage?
+            for (idx, (dx, dy)) in offsets.enumerated() {
+                let sampleX = min(max(cx + dx, extent.minX + radius), extent.maxX - radius)
+                let sampleY = min(max(cy + dy, extent.minY + radius), extent.maxY - radius)
+                let shiftX = cx - sampleX
+                let shiftY = cy - sampleY
+
+                let shifted = current
+                    .clampedToExtent()
+                    .transformed(by: CGAffineTransform(translationX: shiftX, y: shiftY))
+                    .cropped(to: extent)
+
+                if let existing = blendedPatch {
+                    let dissolve = CIFilter.dissolveTransition()
+                    dissolve.inputImage = existing
+                    dissolve.targetImage = shifted
+                    dissolve.time = Float(1.0 / Double(idx + 1))
+                    blendedPatch = dissolve.outputImage?.cropped(to: extent) ?? existing
+                } else {
+                    blendedPatch = shifted
+                }
+            }
+
+            guard let patch = blendedPatch else { continue }
+
+            // Mặt nạ tròn mờ dần ở viền để hòa nhập mượt vào vùng xung quanh
+            let radial = CIFilter.radialGradient()
+            radial.center = CGPoint(x: cx, y: cy)
+            radial.radius0 = Float(radius * 0.45)
+            radial.radius1 = Float(radius * 1.15)
+            radial.color0 = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
+            radial.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
+
+            guard let maskImage = radial.outputImage?.cropped(to: extent) else { continue }
+
+            let blend = CIFilter.blendWithMask()
+            blend.inputImage = patch
+            blend.backgroundImage = current
+            blend.maskImage = maskImage
+            if let out = blend.outputImage?.cropped(to: extent) {
+                current = out
+            }
+        }
+        return current
+    }
+
+    /// Làm mịn da tự nhiên: làm mịn kết hợp bảo vệ các đường nét cạnh (mắt, môi, tóc) và nâng sáng nhẹ
+    private static func applySkinSmoothing(amount: Double, to input: CIImage) -> CIImage {
+        let extent = input.extent
+        let minDim = min(extent.width, extent.height)
+        let blurRadius = max(2.0, min(14.0, (minDim / 220.0) * amount * 3.0))
+
+        // 1. Tạo lớp làm mịn kết hợp khử nhiễu + làm mờ nhẹ
+        var smoothed = input.clampedToExtent()
+        let nr = CIFilter.noiseReduction()
+        nr.inputImage = smoothed
+        nr.noiseLevel = Float(0.03 * amount)
+        nr.sharpness = 0.2
+        if let nrOut = nr.outputImage {
+            smoothed = nrOut
+        }
+
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = smoothed
+        blur.radius = Float(blurRadius)
+        guard let blurred = blur.outputImage?.cropped(to: extent) else { return input }
+
+        // 2. Tạo mặt nạ phát hiện cạnh để KHÔNG làm mờ mắt, lông mày, môi, tóc
+        let edges = CIFilter.edges()
+        edges.inputImage = input
+        edges.intensity = 3.5
+        guard let edgeImg = edges.outputImage?.cropped(to: extent) else { return input }
+
+        let invert = CIFilter.colorInvert()
+        invert.inputImage = edgeImg
+        guard let invertedEdges = invert.outputImage?.cropped(to: extent) else { return input }
+
+        // Trộn lớp mịn vào vùng phẳng (da) theo tỷ lệ amount
+        let blend = CIFilter.blendWithMask()
+        blend.inputImage = blurred
+        blend.backgroundImage = input
+        blend.maskImage = invertedEdges
+        guard let skinBlended = blend.outputImage?.cropped(to: extent) else { return input }
+
+        let finalMix = CIFilter.dissolveTransition()
+        finalMix.inputImage = input
+        finalMix.targetImage = skinBlended
+        finalMix.time = Float(min(0.85, amount * 0.85))
+
+        var result = finalMix.outputImage?.cropped(to: extent) ?? input
+
+        // Nâng nhẹ độ tươi tắn cho da
+        let vibrance = CIFilter.vibrance()
+        vibrance.inputImage = result
+        vibrance.amount = Float(0.18 * amount)
+        if let vibOut = vibrance.outputImage?.cropped(to: extent) {
+            result = vibOut
+        }
+        return result
     }
 
     // MARK: - Helpers cho CoreML PixelBuffer & Orientation

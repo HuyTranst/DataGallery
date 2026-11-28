@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Màn hình chỉnh sửa ảnh: Làm nét, tăng độ phân giải (2x/4x) bằng GPU AI trên máy và tùy chọn Gemini AI
+/// Màn hình chỉnh sửa ảnh: Làm đẹp/mịn da, Xóa mụn/ruồi/vết dơ, Làm nét & AI Real-ESRGAN 4x local
 struct ImageEditorView: View {
     @EnvironmentObject private var dataManager: DataManager
     @Environment(\.dismiss) private var dismiss
@@ -19,60 +19,146 @@ struct ImageEditorView: View {
     @State private var showingSaveOptions: Bool = false
     @State private var errorMessage: String?
 
+    // Chế độ chạm xóa mụn, nốt ruồi, vết dơ
+    @State private var isSpotHealMode: Bool = false
+    @State private var brushRadiusRatio: CGFloat = 0.035 // Nhỏ: 0.02, Vừa: 0.035, Lớn: 0.06
+
     var body: some View {
         NavigationView {
             ZStack {
                 Color.black.ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    // Khu vực xem ảnh
-                    ZStack {
-                        if let displayImg = (isShowingOriginal ? originalImage : (previewImage ?? originalImage)) {
-                            Image(uiImage: displayImg)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .gesture(
-                                    DragGesture(minimumDistance: 0)
-                                        .onChanged { _ in isShowingOriginal = true }
-                                        .onEnded { _ in isShowingOriginal = false }
-                                )
-                        } else {
-                            ProgressView().tint(.white)
-                        }
+                    // Khu vực xem ảnh & chạm xóa mụn/vết dơ
+                    GeometryReader { geo in
+                        let displayImg = isShowingOriginal ? originalImage : (previewImage ?? originalImage)
 
-                        if isShowingOriginal {
-                            VStack {
-                                Text("Ảnh gốc")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.black.opacity(0.65))
+                        ZStack {
+                            if let displayImg {
+                                let imgRect = aspectFitRect(imageSize: displayImg.size, containerSize: geo.size)
+
+                                Image(uiImage: displayImg)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .contentShape(Rectangle())
+                                    .gesture(
+                                        DragGesture(minimumDistance: 0)
+                                            .onChanged { value in
+                                                if !isSpotHealMode {
+                                                    isShowingOriginal = true
+                                                }
+                                            }
+                                            .onEnded { value in
+                                                if isSpotHealMode {
+                                                    handleSpotTap(at: value.location, imageRect: imgRect)
+                                                } else {
+                                                    isShowingOriginal = false
+                                                }
+                                            }
+                                    )
+                            } else {
+                                ProgressView().tint(.white)
+                            }
+
+                            if isSpotHealMode {
+                                VStack {
+                                    HStack(spacing: 10) {
+                                        Text("Chạm lên mụn, nốt ruồi hoặc vết dơ để xóa")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundColor(.white)
+
+                                        if !settings.healingSpots.isEmpty {
+                                            Button {
+                                                _ = settings.healingSpots.popLast()
+                                            } label: {
+                                                Label("Hoàn tác", systemImage: "arrow.uturn.backward")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundColor(.black)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 4)
+                                                    .background(Color.yellow)
+                                                    .clipShape(Capsule())
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.black.opacity(0.7))
                                     .clipShape(Capsule())
                                     .padding(.top, 10)
-                                Spacer()
-                            }
-                        }
 
-                        if isProcessing || isCallingGemini {
-                            VStack(spacing: 8) {
-                                ProgressView()
-                                    .tint(.white)
-                                Text(isCallingGemini ? "Gemini AI đang phân tích..." : "Đang xử lý ảnh...")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.white)
+                                    Spacer()
+
+                                    // Chọn cỡ cọ xóa mụn/vết dơ
+                                    HStack(spacing: 10) {
+                                        Text("Cỡ cọ:")
+                                            .font(.caption)
+                                            .foregroundColor(.white.opacity(0.85))
+                                        brushSizeButton(title: "Nhỏ", ratio: 0.02)
+                                        brushSizeButton(title: "Vừa", ratio: 0.035)
+                                        brushSizeButton(title: "Lớn", ratio: 0.06)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.black.opacity(0.7))
+                                    .clipShape(Capsule())
+                                    .padding(.bottom, 10)
+                                }
+                            } else if isShowingOriginal {
+                                VStack {
+                                    Text("Ảnh gốc")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.65))
+                                        .clipShape(Capsule())
+                                        .padding(.top, 10)
+                                    Spacer()
+                                }
                             }
-                            .padding(16)
-                            .background(Color.black.opacity(0.7))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                            if isProcessing || isCallingGemini {
+                                VStack(spacing: 8) {
+                                    ProgressView()
+                                        .tint(.white)
+                                    Text(isCallingGemini ? "Gemini AI đang phân tích..." : "Đang xử lý ảnh...")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(16)
+                                .background(Color.black.opacity(0.75))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    // Thanh preset nhanh 1 chạm
+                    // Thanh công cụ 1 chạm
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
+                            presetButton(
+                                title: "Xóa mụn/Dơ",
+                                icon: "bandage",
+                                active: isSpotHealMode
+                            ) {
+                                isSpotHealMode.toggle()
+                            }
+
+                            presetButton(
+                                title: "Mịn da",
+                                icon: "face.smiling",
+                                active: settings.skinSmooth >= 0.4
+                            ) {
+                                if settings.skinSmooth >= 0.4 {
+                                    settings.skinSmooth = 0.0
+                                } else {
+                                    settings.skinSmooth = 0.65
+                                    if settings.brightness < 0.03 { settings.brightness = 0.04 }
+                                }
+                            }
+
                             if ImageEnhancer.shared.isRealESRGANAvailable {
                                 presetButton(
                                     title: "AI Siêu nét 4x",
@@ -101,15 +187,6 @@ struct ImageEditorView: View {
                                 if settings.sharpness < 0.4 { settings.sharpness = 0.5 }
                             }
 
-                            presetButton(title: "Nâng 4x", icon: "4k.tv", active: settings.upscaleFactor == 4.0) {
-                                settings.upscaleFactor = (settings.upscaleFactor == 4.0) ? 1.0 : 4.0
-                                if settings.sharpness < 0.5 { settings.sharpness = 0.65 }
-                            }
-
-                            presetButton(title: "Khử nhiễu", icon: "circle.dotted", active: settings.denoise >= 0.5) {
-                                settings.denoise = 0.6
-                            }
-
                             if !geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 presetButton(title: "Gemini AI", icon: "brain.head.profile", active: false) {
                                     runGeminiSuggest()
@@ -124,6 +201,7 @@ struct ImageEditorView: View {
                     // Thanh trượt tinh chỉnh chi tiết
                     ScrollView {
                         VStack(spacing: 12) {
+                            sliderRow(title: "Mịn da", value: $settings.skinSmooth, range: 0...1.0)
                             sliderRow(title: "Độ nét", value: $settings.sharpness, range: 0...2.0)
                             sliderRow(title: "Khử nhiễu", value: $settings.denoise, range: 0...1.0)
                             sliderRow(title: "Độ sáng", value: $settings.brightness, range: -0.3...0.3)
@@ -132,7 +210,7 @@ struct ImageEditorView: View {
                         }
                         .padding(16)
                     }
-                    .frame(height: 195)
+                    .frame(height: 205)
                     .background(Color(white: 0.08))
                 }
             }
@@ -145,6 +223,7 @@ struct ImageEditorView: View {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button("Đặt lại") {
                         settings = ImageEditSettings()
+                        isSpotHealMode = false
                     }
                     Button {
                         showingSaveOptions = true
@@ -174,7 +253,7 @@ struct ImageEditorView: View {
                 Button("Hủy", role: .cancel) {}
             } message: {
                 if settings.upscaleFactor > 1.0 {
-                    Text("Ảnh sẽ được tăng độ phân giải lên \(Int(settings.upscaleFactor))x và làm nét trước khi lưu.")
+                    Text("Ảnh sẽ được tăng độ phân giải lên \(Int(settings.upscaleFactor))x trước khi lưu.")
                 } else {
                     Text("Chọn cách lưu ảnh sau khi chỉnh sửa.")
                 }
@@ -188,6 +267,46 @@ struct ImageEditorView: View {
                 Text(errorMessage ?? "")
             }
         }
+    }
+
+    private func brushSizeButton(title: String, ratio: CGFloat) -> some View {
+        let active = abs(brushRadiusRatio - ratio) < 0.005
+        return Button {
+            brushRadiusRatio = ratio
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(active ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(active ? Color.yellow : Color.white.opacity(0.18))
+                .clipShape(Capsule())
+        }
+    }
+
+    private func aspectFitRect(imageSize: CGSize, containerSize: CGSize) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
+            return CGRect(origin: .zero, size: containerSize)
+        }
+        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
+        let w = imageSize.width * scale
+        let h = imageSize.height * scale
+        let x = (containerSize.width - w) / 2.0
+        let y = (containerSize.height - h) / 2.0
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private func handleSpotTap(at location: CGPoint, imageRect: CGRect) {
+        guard imageRect.contains(location), imageRect.width > 0, imageRect.height > 0 else { return }
+        let normX = (location.x - imageRect.minX) / imageRect.width
+        let normY = (location.y - imageRect.minY) / imageRect.height
+        let spot = HealingSpot(
+            normalizedX: min(max(normX, 0), 1),
+            normalizedY: min(max(normY, 0), 1),
+            radiusRatio: brushRadiusRatio
+        )
+        settings.healingSpots.append(spot)
     }
 
     private func presetButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
