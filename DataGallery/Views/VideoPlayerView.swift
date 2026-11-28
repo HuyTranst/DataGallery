@@ -139,10 +139,13 @@ struct VideoPlayerView: View {
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
     @AppStorage("videoVoiceText") private var videoVoiceText: String = ""
     @AppStorage("videoVoiceEnabled") private var videoVoiceEnabled: Bool = false
+    @AppStorage("videoOriginalVolume") private var videoOriginalVolume: Double = 1.0
+    @AppStorage("overlayAudioVolume") private var overlayAudioVolume: Double = 1.0
 
     @EnvironmentObject private var dataManager: DataManager
     @StateObject private var voiceController = VoiceOverlayController()
     @State private var showingVoiceSheet: Bool = false
+    @State private var showVolumeMixer: Bool = false
 
     @State private var player: AVPlayer?
     @State private var audioPlayer: AVPlayer?
@@ -150,7 +153,6 @@ struct VideoPlayerView: View {
     @State private var currentAudioSourceURL: URL?
 
     @State private var isPlaying: Bool = false
-    @State private var isMuted: Bool = false
     @State private var isLooping: Bool = true
     @State private var isReverseLoopEnabled: Bool = false
     @State private var isAutoPlayNext: Bool = false
@@ -221,6 +223,14 @@ struct VideoPlayerView: View {
 
                     Spacer()
 
+                    // Bảng 2 thanh trượt âm lượng (âm thanh gốc video & giọng nói AI / nhạc phát kèm)
+                    if showVolumeMixer {
+                        volumeMixerPanel
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
                     // Thanh điều khiển video phía dưới
                     videoControlBar
                         .padding(.horizontal, 16)
@@ -233,6 +243,7 @@ struct VideoPlayerView: View {
             isLooping = defaultVideoLoop
             isReverseLoopEnabled = defaultVideoReverseLoop
             isAutoPlayNext = defaultAutoPlayNextVideo
+            voiceController.setVolume(Float(overlayAudioVolume))
             if isReverseLoopEnabled {
                 isLooping = true
                 isAutoPlayNext = false
@@ -240,6 +251,14 @@ struct VideoPlayerView: View {
                 isLooping = false
             }
             setupPlayer()
+        }
+        .onChange(of: videoOriginalVolume) { _ in
+            syncAudioState()
+        }
+        .onChange(of: overlayAudioVolume) { newVol in
+            audioPlayer?.volume = Float(newVol)
+            voiceController.setVolume(Float(newVol))
+            syncAudioState()
         }
         .onDisappear {
             cleanupPlayer()
@@ -460,21 +479,65 @@ struct VideoPlayerView: View {
                         .clipShape(Capsule())
                     }
 
-                    // Bật/Tắt tiếng
+                    // Mở/đóng bảng 2 thanh trượt âm lượng (loa)
                     Button {
-                        isMuted.toggle()
-                        syncAudioState()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showVolumeMixer.toggle()
+                        }
                     } label: {
-                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        let allMuted = videoOriginalVolume <= 0.01 && overlayAudioVolume <= 0.01
+                        Image(systemName: allMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.title3)
-                            .foregroundColor(.white)
+                            .foregroundColor(showVolumeMixer ? .black : .white)
                             .frame(width: 34, height: 34)
+                            .background(showVolumeMixer ? Color.white : Color.clear)
+                            .clipShape(Circle())
                     }
                 }
             }
         }
         .padding(14)
         .background(Color.black.opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var volumeMixerPanel: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: videoOriginalVolume <= 0.01 ? "speaker.slash.fill" : "film")
+                    .foregroundColor(.white)
+                    .frame(width: 22)
+                Text("Âm thanh video")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.white)
+                    .frame(width: 105, alignment: .leading)
+                Slider(value: $videoOriginalVolume, in: 0...1.0)
+                    .tint(.white)
+                Text("\(Int((videoOriginalVolume * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.white.opacity(0.8))
+                    .frame(width: 36, alignment: .trailing)
+            }
+
+            HStack(spacing: 10) {
+                Image(systemName: overlayAudioVolume <= 0.01 ? "speaker.slash.fill" : "waveform")
+                    .foregroundColor(.yellow)
+                    .frame(width: 22)
+                Text("Giọng AI / Nhạc")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.white)
+                    .frame(width: 105, alignment: .leading)
+                Slider(value: $overlayAudioVolume, in: 0...1.0)
+                    .tint(.yellow)
+                Text("\(Int((overlayAudioVolume * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.white.opacity(0.8))
+                    .frame(width: 36, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color.black.opacity(0.78))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
@@ -615,13 +678,17 @@ struct VideoPlayerView: View {
         }
     }
 
-    /// Quản lý âm thanh:
-    /// - Nếu bật Tua ngược và có file nhạc chỉ định trong Cài đặt: tắt toàn bộ tiếng video, chỉ phát file nhạc đó.
-    /// - Nếu bật Tua ngược nhưng KHÔNG có file nhạc chỉ định: khi đang tua ngược sẽ phát âm thanh xuôi từ video gốc; khi phát xuôi thì dùng tiếng video bình thường.
+    /// Quản lý âm thanh theo 2 thanh trượt âm lượng:
+    /// - `videoOriginalVolume`: Âm thanh gốc của video
+    /// - `overlayAudioVolume`: Âm thanh giọng nói AI và nhạc phát kèm
     private func syncAudioState() {
         guard let player else { return }
 
-        if isMuted || !isPlaying || !isActive {
+        let origVol = Float(videoOriginalVolume)
+        let extraVol = Float(overlayAudioVolume)
+        voiceController.setVolume(extraVol)
+
+        if !isPlaying || !isActive {
             player.isMuted = true
             audioPlayer?.pause()
             return
@@ -630,19 +697,30 @@ struct VideoPlayerView: View {
         if isReverseLoopEnabled, let musicURL = customMusicURL {
             player.isMuted = true
             ensureAudioPlayer(with: musicURL)
-            audioPlayer?.isMuted = false
-            audioPlayer?.play()
+            audioPlayer?.volume = extraVol
+            audioPlayer?.isMuted = (extraVol <= 0.005)
+            if extraVol > 0.005 {
+                audioPlayer?.play()
+            } else {
+                audioPlayer?.pause()
+            }
             return
         }
 
         if isReversing {
             player.isMuted = true
             ensureAudioPlayer(with: url)
-            audioPlayer?.isMuted = false
-            audioPlayer?.play()
+            audioPlayer?.volume = origVol
+            audioPlayer?.isMuted = (origVol <= 0.005)
+            if origVol > 0.005 {
+                audioPlayer?.play()
+            } else {
+                audioPlayer?.pause()
+            }
         } else {
             audioPlayer?.pause()
-            player.isMuted = false
+            player.volume = origVol
+            player.isMuted = (origVol <= 0.005)
         }
     }
 
@@ -660,7 +738,7 @@ struct VideoPlayerView: View {
             queue: .main
         ) { _ in
             bgPlayer.seek(to: .zero) { _ in
-                if self.isPlaying && !self.isMuted && self.isActive {
+                if self.isPlaying && self.isActive {
                     bgPlayer.play()
                 }
             }

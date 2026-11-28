@@ -13,10 +13,18 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
     private var voiceFileURLs: [URL] = []
     private var fallbackText: String = ""
     private var videoDuration: Double = 10.0
+    private var currentVolume: Float = 1.0
 
     override init() {
         super.init()
         synthesizer.delegate = self
+    }
+
+    /// Cập nhật âm lượng phát giọng nói AI (0.0 ... 1.0)
+    func setVolume(_ volume: Float) {
+        let clamped = max(0.0, min(1.0, volume))
+        currentVolume = clamped
+        audioPlayer?.volume = clamped
     }
 
     /// Kích hoạt phát giọng nói ngẫu nhiên trong lúc video đang chạy
@@ -108,7 +116,7 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
         do {
             let player = try AVAudioPlayer(contentsOf: url)
             player.delegate = self
-            player.volume = 1.0
+            player.volume = currentVolume
             player.prepareToPlay()
             self.audioPlayer = player
             DispatchQueue.main.async {
@@ -142,7 +150,7 @@ final class VoiceOverlayController: NSObject, ObservableObject, AVSpeechSynthesi
         utterance.voice = selectGentleFemaleVietnameseVoice()
         utterance.rate = 0.45
         utterance.pitchMultiplier = 1.08
-        utterance.volume = 1.0
+        utterance.volume = currentVolume
         utterance.preUtteranceDelay = 0.05
         utterance.postUtteranceDelay = 0.1
 
