@@ -73,6 +73,19 @@ struct ImageEditorView: View {
                     // Thanh preset nhanh 1 chạm
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
+                            if ImageEnhancer.shared.isRealESRGANAvailable {
+                                presetButton(
+                                    title: "AI Siêu nét 4x",
+                                    icon: "cpu",
+                                    active: settings.useCoreMLRealESRGAN
+                                ) {
+                                    settings.useCoreMLRealESRGAN.toggle()
+                                    if settings.useCoreMLRealESRGAN {
+                                        settings.upscaleFactor = 4.0
+                                    }
+                                }
+                            }
+
                             presetButton(title: "Auto AI", icon: "wand.and.stars", active: settings.autoEnhance) {
                                 settings.autoEnhance.toggle()
                             }
@@ -215,11 +228,15 @@ struct ImageEditorView: View {
             previewImage = originalImage
             return
         }
+        if settings.useCoreMLRealESRGAN {
+            isProcessing = true
+        }
         let result = await ImageEnhancer.shared.process(
             image: originalImage,
             settings: settings,
             maxPreviewDimension: 1200
         )
+        isProcessing = false
         if let result {
             previewImage = result
         }

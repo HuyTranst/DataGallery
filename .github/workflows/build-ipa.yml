@@ -16,6 +16,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Python and convert RealESRGAN CoreML model (iOS 15+)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build CoreML RealESRGANx4v3 model
+        run: |
+          pip install --quiet torch torchvision coremltools numpy
+          python scripts/convert_realesrgan.py
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
