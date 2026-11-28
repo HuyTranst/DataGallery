@@ -1,4 +1,175 @@
 import SwiftUI
+import UIKit
+
+/// Canvas chỉnh sửa ảnh hỗ trợ phóng to/thu nhỏ 2 ngón tay (1x-6x), giữ nguyên vùng zoom khi chỉnh sửa,
+/// chạm chính xác tọa độ khi đang zoom để xóa mụn/vết dơ, và nhấn giữ để so sánh ảnh gốc.
+private final class EditorScrollContainerView: UIScrollView {
+    let imageView = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = true
+        addSubview(imageView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if zoomScale == 1.0, bounds.size != .zero {
+            imageView.frame = bounds
+            contentSize = bounds.size
+        }
+    }
+}
+
+private struct ZoomableEditorCanvasView: UIViewRepresentable {
+    let image: UIImage?
+    let isSpotHealMode: Bool
+    var onSpotTapNormalized: (CGPoint) -> Void
+    var onCompareOriginalChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> EditorScrollContainerView {
+        let scrollView = EditorScrollContainerView()
+        scrollView.delegate = context.coordinator
+        scrollView.minimumZoomScale = 1.0
+        scrollView.maximumZoomScale = 6.0
+        scrollView.bouncesZoom = true
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.backgroundColor = .clear
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.imageView.image = image
+
+        context.coordinator.scrollView = scrollView
+        context.coordinator.imageView = scrollView.imageView
+
+        let tap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleTap(_:))
+        )
+        tap.numberOfTapsRequired = 1
+
+        let doubleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        tap.require(toFail: doubleTap)
+
+        let longPress = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleLongPress(_:))
+        )
+        longPress.minimumPressDuration = 0.15
+
+        scrollView.addGestureRecognizer(tap)
+        scrollView.addGestureRecognizer(doubleTap)
+        scrollView.addGestureRecognizer(longPress)
+
+        return scrollView
+    }
+
+    func updateUIView(_ uiView: EditorScrollContainerView, context: Context) {
+        if uiView.imageView.image !== image {
+            uiView.imageView.image = image
+        }
+        context.coordinator.isSpotHealMode = isSpotHealMode
+        context.coordinator.onSpotTapNormalized = onSpotTapNormalized
+        context.coordinator.onCompareOriginalChanged = onCompareOriginalChanged
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            isSpotHealMode: isSpotHealMode,
+            onSpotTapNormalized: onSpotTapNormalized,
+            onCompareOriginalChanged: onCompareOriginalChanged
+        )
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var isSpotHealMode: Bool
+        var onSpotTapNormalized: (CGPoint) -> Void
+        var onCompareOriginalChanged: (Bool) -> Void
+        weak var scrollView: EditorScrollContainerView?
+        weak var imageView: UIImageView?
+
+        init(
+            isSpotHealMode: Bool,
+            onSpotTapNormalized: @escaping (CGPoint) -> Void,
+            onCompareOriginalChanged: @escaping (Bool) -> Void
+        ) {
+            self.isSpotHealMode = isSpotHealMode
+            self.onSpotTapNormalized = onSpotTapNormalized
+            self.onCompareOriginalChanged = onCompareOriginalChanged
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard isSpotHealMode,
+                  let imageView,
+                  let img = imageView.image else { return }
+
+            let pointInView = gesture.location(in: imageView)
+            let imgRect = aspectFitRect(imageSize: img.size, containerSize: imageView.bounds.size)
+            guard imgRect.contains(pointInView), imgRect.width > 0, imgRect.height > 0 else { return }
+
+            let normX = min(max((pointInView.x - imgRect.minX) / imgRect.width, 0), 1)
+            let normY = min(max((pointInView.y - imgRect.minY) / imgRect.height, 0), 1)
+            onSpotTapNormalized(CGPoint(x: normX, y: normY))
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard !isSpotHealMode, let scrollView else { return }
+            if scrollView.zoomScale > 1.05 {
+                scrollView.setZoomScale(1.0, animated: true)
+            } else {
+                let point = gesture.location(in: imageView)
+                let zoomScale: CGFloat = 2.8
+                let width = scrollView.bounds.width / zoomScale
+                let height = scrollView.bounds.height / zoomScale
+                let rect = CGRect(
+                    x: point.x - width / 2,
+                    y: point.y - height / 2,
+                    width: width,
+                    height: height
+                )
+                scrollView.zoom(to: rect, animated: true)
+            }
+        }
+
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard !isSpotHealMode else { return }
+            switch gesture.state {
+            case .began:
+                onCompareOriginalChanged(true)
+            case .ended, .cancelled, .failed:
+                onCompareOriginalChanged(false)
+            default:
+                break
+            }
+        }
+
+        private func aspectFitRect(imageSize: CGSize, containerSize: CGSize) -> CGRect {
+            guard imageSize.width > 0, imageSize.height > 0,
+                  containerSize.width > 0, containerSize.height > 0 else {
+                return CGRect(origin: .zero, size: containerSize)
+            }
+            let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
+            let w = imageSize.width * scale
+            let h = imageSize.height * scale
+            let x = (containerSize.width - w) / 2.0
+            let y = (containerSize.height - h) / 2.0
+            return CGRect(x: x, y: y, width: w, height: h)
+        }
+    }
+}
 
 /// Màn hình chỉnh sửa ảnh: Làm đẹp/mịn da, Xóa mụn/ruồi/vết dơ, Làm nét & AI Real-ESRGAN 4x local
 struct ImageEditorView: View {
@@ -29,108 +200,99 @@ struct ImageEditorView: View {
                 Color.black.ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    // Khu vực xem ảnh & chạm xóa mụn/vết dơ
-                    GeometryReader { geo in
+                    // Khu vực xem ảnh hỗ trợ phóng to/thu nhỏ 2 ngón tay & chạm xóa mụn
+                    ZStack {
                         let displayImg = isShowingOriginal ? originalImage : (previewImage ?? originalImage)
 
-                        ZStack {
-                            if let displayImg {
-                                let imgRect = aspectFitRect(imageSize: displayImg.size, containerSize: geo.size)
-
-                                Image(uiImage: displayImg)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: geo.size.width, height: geo.size.height)
-                                    .contentShape(Rectangle())
-                                    .gesture(
-                                        DragGesture(minimumDistance: 0)
-                                            .onChanged { value in
-                                                if !isSpotHealMode {
-                                                    isShowingOriginal = true
-                                                }
-                                            }
-                                            .onEnded { value in
-                                                if isSpotHealMode {
-                                                    handleSpotTap(at: value.location, imageRect: imgRect)
-                                                } else {
-                                                    isShowingOriginal = false
-                                                }
-                                            }
+                        if displayImg != nil {
+                            ZoomableEditorCanvasView(
+                                image: displayImg,
+                                isSpotHealMode: isSpotHealMode,
+                                onSpotTapNormalized: { normPoint in
+                                    let spot = HealingSpot(
+                                        normalizedX: normPoint.x,
+                                        normalizedY: normPoint.y,
+                                        radiusRatio: brushRadiusRatio
                                     )
-                            } else {
-                                ProgressView().tint(.white)
-                            }
-
-                            if isSpotHealMode {
-                                VStack {
-                                    HStack(spacing: 10) {
-                                        Text("Chạm lên mụn, nốt ruồi hoặc vết dơ để xóa")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundColor(.white)
-
-                                        if !settings.healingSpots.isEmpty {
-                                            Button {
-                                                _ = settings.healingSpots.popLast()
-                                            } label: {
-                                                Label("Hoàn tác", systemImage: "arrow.uturn.backward")
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundColor(.black)
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 4)
-                                                    .background(Color.yellow)
-                                                    .clipShape(Capsule())
-                                            }
-                                        }
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.black.opacity(0.7))
-                                    .clipShape(Capsule())
-                                    .padding(.top, 10)
-
-                                    Spacer()
-
-                                    // Chọn cỡ cọ xóa mụn/vết dơ
-                                    HStack(spacing: 10) {
-                                        Text("Cỡ cọ:")
-                                            .font(.caption)
-                                            .foregroundColor(.white.opacity(0.85))
-                                        brushSizeButton(title: "Nhỏ", ratio: 0.02)
-                                        brushSizeButton(title: "Vừa", ratio: 0.035)
-                                        brushSizeButton(title: "Lớn", ratio: 0.06)
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.black.opacity(0.7))
-                                    .clipShape(Capsule())
-                                    .padding(.bottom, 10)
+                                    settings.healingSpots.append(spot)
+                                },
+                                onCompareOriginalChanged: { showing in
+                                    isShowingOriginal = showing
                                 }
-                            } else if isShowingOriginal {
-                                VStack {
-                                    Text("Ảnh gốc")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color.black.opacity(0.65))
-                                        .clipShape(Capsule())
-                                        .padding(.top, 10)
-                                    Spacer()
-                                }
-                            }
+                            )
+                        } else {
+                            ProgressView().tint(.white)
+                        }
 
-                            if isProcessing || isCallingGemini {
-                                VStack(spacing: 8) {
-                                    ProgressView()
-                                        .tint(.white)
-                                    Text(isCallingGemini ? "Gemini AI đang phân tích..." : "Đang xử lý ảnh...")
+                        if isSpotHealMode {
+                            VStack {
+                                HStack(spacing: 10) {
+                                    Text("Phóng to 2 ngón & chạm vào mụn/vết dơ")
                                         .font(.caption.weight(.medium))
                                         .foregroundColor(.white)
+
+                                    if !settings.healingSpots.isEmpty {
+                                        Button {
+                                            _ = settings.healingSpots.popLast()
+                                        } label: {
+                                            Label("Hoàn tác", systemImage: "arrow.uturn.backward")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(.black)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(Color.yellow)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
                                 }
-                                .padding(16)
-                                .background(Color.black.opacity(0.75))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.7))
+                                .clipShape(Capsule())
+                                .padding(.top, 10)
+
+                                Spacer()
+
+                                // Chọn cỡ cọ xóa mụn/vết dơ
+                                HStack(spacing: 10) {
+                                    Text("Cỡ cọ:")
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.85))
+                                    brushSizeButton(title: "Nhỏ", ratio: 0.018)
+                                    brushSizeButton(title: "Vừa", ratio: 0.035)
+                                    brushSizeButton(title: "Lớn", ratio: 0.06)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.7))
+                                .clipShape(Capsule())
+                                .padding(.bottom, 10)
                             }
+                        } else if isShowingOriginal {
+                            VStack {
+                                Text("Ảnh gốc")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.65))
+                                    .clipShape(Capsule())
+                                    .padding(.top, 10)
+                                Spacer()
+                            }
+                        }
+
+                        if isProcessing || isCallingGemini {
+                            VStack(spacing: 8) {
+                                ProgressView()
+                                    .tint(.white)
+                                Text(isCallingGemini ? "Gemini AI đang phân tích..." : "Đang xử lý ảnh...")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white)
+                            }
+                            .padding(16)
+                            .background(Color.black.opacity(0.75))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -282,31 +444,6 @@ struct ImageEditorView: View {
                 .background(active ? Color.yellow : Color.white.opacity(0.18))
                 .clipShape(Capsule())
         }
-    }
-
-    private func aspectFitRect(imageSize: CGSize, containerSize: CGSize) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0,
-              containerSize.width > 0, containerSize.height > 0 else {
-            return CGRect(origin: .zero, size: containerSize)
-        }
-        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
-        let w = imageSize.width * scale
-        let h = imageSize.height * scale
-        let x = (containerSize.width - w) / 2.0
-        let y = (containerSize.height - h) / 2.0
-        return CGRect(x: x, y: y, width: w, height: h)
-    }
-
-    private func handleSpotTap(at location: CGPoint, imageRect: CGRect) {
-        guard imageRect.contains(location), imageRect.width > 0, imageRect.height > 0 else { return }
-        let normX = (location.x - imageRect.minX) / imageRect.width
-        let normY = (location.y - imageRect.minY) / imageRect.height
-        let spot = HealingSpot(
-            normalizedX: min(max(normX, 0), 1),
-            normalizedY: min(max(normY, 0), 1),
-            radiusRatio: brushRadiusRatio
-        )
-        settings.healingSpots.append(spot)
     }
 
     private func presetButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {

@@ -14,7 +14,7 @@ struct SettingsView: View {
     @AppStorage("gridColumnCount") private var gridColumnCount: Int = 3
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
-    @AppStorage("aiVoiceProvider") private var aiVoiceProviderRaw: String = AIVoiceProvider.freeVietnamese.rawValue
+    @AppStorage("aiVoiceProvider") private var aiVoiceProviderRaw: String = AIVoiceProvider.edgeHoaiMy.rawValue
     @AppStorage("openAIAPIKey") private var openAIAPIKey: String = ""
     @AppStorage("geminiAPIKey") private var geminiAPIKey: String = ""
     @AppStorage("customPasscodeResult") private var customPasscodeResult: String = ""
@@ -438,7 +438,7 @@ struct SettingsView: View {
     }
 
     private func generateAndSaveAIVoice() {
-        let provider = AIVoiceProvider(rawValue: aiVoiceProviderRaw) ?? .freeVietnamese
+        let provider = AIVoiceProvider(rawValue: aiVoiceProviderRaw) ?? .edgeHoaiMy
         isGeneratingVoice = true
         voiceStatusMessage = nil
 
