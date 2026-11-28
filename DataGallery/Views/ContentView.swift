@@ -2,18 +2,11 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var dataManager: DataManager
+    @State private var selectedTab: Int = 0 // Mặc định mở tab Album (0)
 
     var body: some View {
         ZStack {
-            TabView {
-                NavigationView {
-                    GalleryGridView(album: nil)
-                }
-                .navigationViewStyle(.stack)
-                .tabItem {
-                    Label("Thư viện", systemImage: "photo.on.rectangle.angled")
-                }
-
+            TabView(selection: $selectedTab) {
                 NavigationView {
                     AlbumsView()
                 }
@@ -21,6 +14,16 @@ struct ContentView: View {
                 .tabItem {
                     Label("Album", systemImage: "rectangle.stack")
                 }
+                .tag(0)
+
+                NavigationView {
+                    GalleryGridView(album: nil)
+                }
+                .navigationViewStyle(.stack)
+                .tabItem {
+                    Label("Thư viện", systemImage: "photo.on.rectangle.angled")
+                }
+                .tag(1)
             }
 
             if dataManager.isImporting {

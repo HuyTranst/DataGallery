@@ -1,7 +1,15 @@
 import Foundation
+import CryptoKit
 import Photos
 import PhotosUI
 import UniformTypeIdentifiers
+
+/// Nhóm các tệp ảnh/video trùng lặp hoàn toàn (cùng kích thước và mã băm SHA-256)
+struct DuplicateGroup: Identifiable {
+    let id: String // SHA-256 hash
+    let fileSize: Int64
+    var items: [MediaItem]
+}
 
 /// Quản lý toàn bộ tệp ảnh, video và album chỉ trong thư mục `Documents/data` của ứng dụng
 @MainActor
@@ -138,24 +146,6 @@ final class DataManager: ObservableObject {
         return destURL
     }
 
-    /// Nhập các tệp giọng nói có sẵn vào `Documents/data/voices`
-    func importVoiceFiles(from urls: [URL]) {
-        ensureDataDirectoryExists()
-        for sourceURL in urls {
-            let accessing = sourceURL.startAccessingSecurityScopedResource()
-            defer {
-                if accessing { sourceURL.stopAccessingSecurityScopedResource() }
-            }
-            let destURL = uniqueDestinationURL(in: voicesDirectoryURL, preferredFilename: sourceURL.lastPathComponent)
-            do {
-                try fileManager.copyItem(at: sourceURL, to: destURL)
-            } catch {
-                lastErrorMessage = "Không thể chép file giọng nói \(sourceURL.lastPathComponent): \(error.localizedDescription)"
-            }
-        }
-        reloadData()
-    }
-
     /// Xóa file giọng nói khỏi `Documents/data/voices`
     func deleteVoiceFile(at url: URL) {
         do {
@@ -167,8 +157,10 @@ final class DataManager: ObservableObject {
     }
 
     /// Nhập các tệp nhạc từ Document Picker vào `Documents/data/music`
-    func importMusicFiles(from urls: [URL]) {
+    @discardableResult
+    func importMusicFiles(from urls: [URL]) -> Int {
         ensureDataDirectoryExists()
+        var importedCount = 0
         for sourceURL in urls {
             let accessing = sourceURL.startAccessingSecurityScopedResource()
             defer {
@@ -176,12 +168,98 @@ final class DataManager: ObservableObject {
             }
             let destURL = uniqueDestinationURL(in: musicDirectoryURL, preferredFilename: sourceURL.lastPathComponent)
             do {
+                if fileManager.fileExists(atPath: destURL.path) {
+                    try fileManager.removeItem(at: destURL)
+                }
                 try fileManager.copyItem(at: sourceURL, to: destURL)
+                importedCount += 1
             } catch {
                 lastErrorMessage = "Không thể chép file nhạc \(sourceURL.lastPathComponent): \(error.localizedDescription)"
             }
         }
         reloadData()
+        return importedCount
+    }
+
+    /// Nhập các tệp giọng nói có sẵn vào `Documents/data/voices`
+    @discardableResult
+    func importVoiceFiles(from urls: [URL]) -> Int {
+        ensureDataDirectoryExists()
+        var importedCount = 0
+        for sourceURL in urls {
+            let accessing = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { sourceURL.stopAccessingSecurityScopedResource() }
+            }
+            let destURL = uniqueDestinationURL(in: voicesDirectoryURL, preferredFilename: sourceURL.lastPathComponent)
+            do {
+                if fileManager.fileExists(atPath: destURL.path) {
+                    try fileManager.removeItem(at: destURL)
+                }
+                try fileManager.copyItem(at: sourceURL, to: destURL)
+                importedCount += 1
+            } catch {
+                lastErrorMessage = "Không thể chép file giọng nói \(sourceURL.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+        reloadData()
+        return importedCount
+    }
+
+    // MARK: - Tìm tệp trùng lặp trong thư mục data
+
+    /// Quét toàn bộ ảnh và video trong `Documents/data` để tìm các tệp giống hệt nhau
+    func findDuplicateFiles() async -> [DuplicateGroup] {
+        let itemsSnapshot = allItems
+        return await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            var sizeGroups: [Int64: [MediaItem]] = [:]
+
+            for item in itemsSnapshot {
+                guard let attrs = try? fm.attributesOfItem(atPath: item.url.path),
+                      let size = (attrs[.size] as? NSNumber)?.int64Value,
+                      size > 0 else {
+                    continue
+                }
+                sizeGroups[size, default: []].append(item)
+            }
+
+            var resultGroups: [DuplicateGroup] = []
+            for (size, candidates) in sizeGroups where candidates.count > 1 {
+                var hashGroups: [String: [MediaItem]] = [:]
+                for item in candidates {
+                    if let hash = Self.sha256Hex(of: item.url) {
+                        hashGroups[hash, default: []].append(item)
+                    }
+                }
+                for (hash, dupItems) in hashGroups where dupItems.count > 1 {
+                    let sorted = dupItems.sorted { $0.createdAt > $1.createdAt }
+                    resultGroups.append(DuplicateGroup(id: hash, fileSize: size, items: sorted))
+                }
+            }
+
+            return resultGroups.sorted {
+                ($0.fileSize * Int64($0.items.count - 1)) > ($1.fileSize * Int64($1.items.count - 1))
+            }
+        }.value
+    }
+
+    nonisolated private static func sha256Hex(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        let chunkSize = 1024 * 1024 // 1 MB
+        while autoreleasepool(invoking: {
+            guard let data = try? handle.read(upToCount: chunkSize), !data.isEmpty else {
+                return false
+            }
+            hasher.update(data: data)
+            return true
+        }) {}
+
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Xóa file nhạc khỏi `Documents/data/music`

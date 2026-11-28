@@ -21,10 +21,15 @@ struct SettingsView: View {
 
     @State private var showingAudioPicker = false
     @State private var showingVoiceFilePicker = false
+    @State private var showingDuplicateFinder = false
     @State private var newVoiceTitle: String = ""
     @State private var newVoiceText: String = ""
     @State private var isGeneratingVoice: Bool = false
     @State private var voiceStatusMessage: String?
+    @State private var musicStatusMessage: String?
+    @State private var openAIKeyDraft: String = ""
+    @State private var geminiKeyDraft: String = ""
+    @State private var keySavedNotice: String?
     @StateObject private var previewVoiceController = VoiceOverlayController()
 
     private let availableSpeeds: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
@@ -91,6 +96,12 @@ struct SettingsView: View {
                         showingAudioPicker = true
                     } label: {
                         Label("Thêm file nhạc vào data/music", systemImage: "music.note.list")
+                    }
+
+                    if let musicStatusMessage {
+                        Text(musicStatusMessage)
+                            .font(.caption)
+                            .foregroundColor(.green)
                     }
 
                     Button {
@@ -162,7 +173,25 @@ struct SettingsView: View {
                     }
 
                     if AIVoiceProvider(rawValue: aiVoiceProviderRaw)?.requiresOpenAIKey == true {
-                        SecureField("Nhập OpenAI API Key (sk-...)", text: $openAIAPIKey)
+                        VStack(alignment: .leading, spacing: 8) {
+                            SecureField("Nhập OpenAI API Key (sk-...)", text: $openAIKeyDraft)
+                            HStack {
+                                Button {
+                                    openAIAPIKey = openAIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    keySavedNotice = "Đã lưu OpenAI API Key!"
+                                } label: {
+                                    Text("Lưu OpenAI Key")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+
+                                if !openAIAPIKey.isEmpty {
+                                    Label("Đã lưu", systemImage: "checkmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.green)
+                                }
+                            }
+                        }
                     }
 
                     TextField("Tên file giọng nói (VD: Lời chào)", text: $newVoiceTitle)
@@ -278,16 +307,73 @@ struct SettingsView: View {
                     Text("Danh sách Giọng nói AI đã lưu")
                 }
 
-                // 5. Gemini AI Key cho chỉnh sửa ảnh (tùy chọn)
+                // 5. Dọn dẹp & Tìm file trùng lặp
                 Section {
-                    SecureField("Nhập Gemini API Key (AIza...)", text: $geminiAPIKey)
+                    Button {
+                        showingDuplicateFinder = true
+                    } label: {
+                        Label("Quét & Xóa file trùng lặp trong data", systemImage: "doc.on.doc")
+                    }
                 } header: {
-                    Text("Gemini AI (Chỉnh sửa ảnh)")
+                    Text("Quản lý dung lượng")
                 } footer: {
-                    Text("Tùy chọn: nếu nhập Gemini API Key, bạn có thể nhấn nút Gemini AI trong trình Edit ảnh để tự động phân tích và đề xuất thông số làm nét/màu sắc tối ưu.")
+                    Text("Quét toàn bộ ảnh và video trong data để tìm các tệp giống nhau hoàn toàn, hiển thị so sánh để bạn chọn xóa giải phóng bộ nhớ.")
                 }
 
-                // 6. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
+                // 6. Gemini AI Key & OpenAI Key (tùy chọn)
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SecureField("Nhập Gemini API Key (AIza...)", text: $geminiKeyDraft)
+                        HStack {
+                            Button {
+                                geminiAPIKey = geminiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                keySavedNotice = "Đã lưu Gemini API Key!"
+                            } label: {
+                                Text("Lưu Gemini Key")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            if !geminiAPIKey.isEmpty {
+                                Label("Đã lưu", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.green)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        SecureField("Nhập OpenAI API Key (sk-...)", text: $openAIKeyDraft)
+                        HStack {
+                            Button {
+                                openAIAPIKey = openAIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                keySavedNotice = "Đã lưu OpenAI API Key!"
+                            } label: {
+                                Text("Lưu OpenAI Key")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            if !openAIAPIKey.isEmpty {
+                                Label("Đã lưu", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.green)
+                            }
+                        }
+                    }
+
+                    if let keySavedNotice {
+                        Text(keySavedNotice)
+                            .font(.caption)
+                            .foregroundColor(.green)
+                    }
+                } header: {
+                    Text("API Key AI (Tùy chọn)")
+                } footer: {
+                    Text("Nhấn nút Lưu sau khi dán API Key. Gemini Key dùng cho nút Gemini AI khi chỉnh ảnh; OpenAI Key dùng cho giọng nói AI Nova/Shimmer.")
+                }
+
+                // 7. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
                 Section {
                     HStack {
                         Text("Mã bảo vệ")
@@ -322,16 +408,28 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showingAudioPicker) {
                 AudioPicker { urls in
-                    dataManager.importMusicFiles(from: urls)
+                    let count = dataManager.importMusicFiles(from: urls)
+                    if count > 0 {
+                        musicStatusMessage = "Đã thêm \(count) file nhạc vào data/music."
+                    }
                 }
             }
             .sheet(isPresented: $showingVoiceFilePicker) {
                 AudioPicker { urls in
-                    dataManager.importVoiceFiles(from: urls)
+                    let count = dataManager.importVoiceFiles(from: urls)
+                    if count > 0 {
+                        voiceStatusMessage = "Đã thêm \(count) file giọng nói vào data/voices."
+                    }
                 }
+            }
+            .sheet(isPresented: $showingDuplicateFinder) {
+                DuplicateFinderView()
+                    .environmentObject(dataManager)
             }
             .onAppear {
                 dataManager.reloadData()
+                openAIKeyDraft = openAIAPIKey
+                geminiKeyDraft = geminiAPIKey
             }
             .onDisappear {
                 previewVoiceController.stop()

@@ -9,16 +9,21 @@ struct DataGalleryApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Group {
+            ZStack {
                 if isUnlocked {
                     ContentView()
                         .environmentObject(dataManager)
-                } else {
+                }
+
+                // Khi chưa mở khóa HOẶC khi thu nhỏ app xuống (.inactive / .background),
+                // luôn phủ mặt nạ Máy tính lên trên cùng để giấu toàn bộ hình ảnh/video sau cùng.
+                if !isUnlocked || scenePhase != .active {
                     CalculatorMaskView {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             isUnlocked = true
                         }
                     }
+                    .transition(.opacity)
                 }
             }
             .onChange(of: scenePhase) { newPhase in

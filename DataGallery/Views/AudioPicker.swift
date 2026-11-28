@@ -1,13 +1,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Bộ chọn tệp âm thanh từ ứng dụng Tệp (Files) để sao chép vào `Documents/data/music`
+/// Bộ chọn tệp âm thanh từ ứng dụng Tệp (Files) để sao chép vào `Documents/data/music` hoặc `voices`
+/// Dùng `asCopy: true` để iOS tự sao chép tệp vào vùng tạm của app, đảm bảo luôn đọc/chép được 100%.
 struct AudioPicker: UIViewControllerRepresentable {
     var onPick: ([URL]) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker
