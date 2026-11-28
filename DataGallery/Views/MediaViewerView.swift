@@ -59,7 +59,10 @@ struct MediaViewerView: View {
                                 VideoPlayerView(
                                     url: item.url,
                                     isActive: currentIndex == index,
-                                    showControls: $showControls
+                                    showControls: $showControls,
+                                    onVideoFinished: {
+                                        advanceToNextVideo(from: index)
+                                    }
                                 )
                             }
                         }
@@ -307,6 +310,18 @@ struct MediaViewerView: View {
             .clipShape(Capsule())
         }
         .padding(.bottom, 26)
+    }
+    private func advanceToNextVideo(from index: Int) {
+        guard items.count > 1 else { return }
+        for offset in 1..<items.count {
+            let candidateIndex = (index + offset) % items.count
+            if items[candidateIndex].type == .video {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    currentIndex = candidateIndex
+                }
+                return
+            }
+        }
     }
 }
 

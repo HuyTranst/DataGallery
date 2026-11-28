@@ -129,10 +129,12 @@ struct VideoPlayerView: View {
     let url: URL
     let isActive: Bool
     @Binding var showControls: Bool
+    var onVideoFinished: (() -> Void)? = nil
 
     @AppStorage("defaultVideoSpeed") private var defaultVideoSpeed: Double = 1.0
     @AppStorage("defaultVideoLoop") private var defaultVideoLoop: Bool = true
     @AppStorage("defaultVideoReverseLoop") private var defaultVideoReverseLoop: Bool = false
+    @AppStorage("defaultAutoPlayNextVideo") private var defaultAutoPlayNextVideo: Bool = false
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
 
     @State private var player: AVPlayer?
@@ -144,6 +146,7 @@ struct VideoPlayerView: View {
     @State private var isMuted: Bool = false
     @State private var isLooping: Bool = true
     @State private var isReverseLoopEnabled: Bool = false
+    @State private var isAutoPlayNext: Bool = false
     @State private var isReversing: Bool = false
     @State private var playbackSpeed: Float = 1.0
 
@@ -222,7 +225,13 @@ struct VideoPlayerView: View {
             playbackSpeed = Float(defaultVideoSpeed)
             isLooping = defaultVideoLoop
             isReverseLoopEnabled = defaultVideoReverseLoop
-            if isReverseLoopEnabled { isLooping = true }
+            isAutoPlayNext = defaultAutoPlayNextVideo
+            if isReverseLoopEnabled {
+                isLooping = true
+                isAutoPlayNext = false
+            } else if isAutoPlayNext {
+                isLooping = false
+            }
             setupPlayer()
         }
         .onDisappear {
@@ -318,7 +327,9 @@ struct VideoPlayerView: View {
                     // Bật/Tắt vòng lặp thường
                     Button {
                         isLooping.toggle()
-                        if !isLooping {
+                        if isLooping {
+                            isAutoPlayNext = false
+                        } else {
                             isReverseLoopEnabled = false
                             if isReversing {
                                 stopReverseTimer()
@@ -344,6 +355,7 @@ struct VideoPlayerView: View {
                         isReverseLoopEnabled.toggle()
                         if isReverseLoopEnabled {
                             isLooping = true
+                            isAutoPlayNext = false
                         } else if isReversing {
                             stopReverseTimer()
                             isReversing = false
@@ -362,6 +374,34 @@ struct VideoPlayerView: View {
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(isReverseLoopEnabled ? Color.white : Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+
+                    // Bật/Tắt phát tiếp video tiếp theo (chỉ chạy khi không chọn Tua ngược)
+                    Button {
+                        isAutoPlayNext.toggle()
+                        if isAutoPlayNext {
+                            isReverseLoopEnabled = false
+                            isLooping = false
+                            if isReversing {
+                                stopReverseTimer()
+                                isReversing = false
+                                if isPlaying {
+                                    player?.playImmediately(atRate: playbackSpeed)
+                                }
+                            }
+                        }
+                        syncAudioState()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "forward.end.fill")
+                            Text("Phát tiếp")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(isAutoPlayNext ? .black : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(isAutoPlayNext ? Color.white : Color.white.opacity(0.18))
                         .clipShape(Capsule())
                     }
 
@@ -416,6 +456,10 @@ struct VideoPlayerView: View {
         ) { _ in
             if isReverseLoopEnabled {
                 startReversePlayback()
+            } else if isAutoPlayNext {
+                isPlaying = false
+                syncAudioState()
+                onVideoFinished?()
             } else if isLooping {
                 avPlayer.seek(to: .zero) { _ in
                     avPlayer.playImmediately(atRate: playbackSpeed)

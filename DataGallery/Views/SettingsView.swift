@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage("defaultVideoSpeed") private var defaultVideoSpeed: Double = 1.0
     @AppStorage("defaultVideoLoop") private var defaultVideoLoop: Bool = true
     @AppStorage("defaultVideoReverseLoop") private var defaultVideoReverseLoop: Bool = false
+    @AppStorage("defaultAutoPlayNextVideo") private var defaultAutoPlayNextVideo: Bool = false
     @AppStorage("gridColumnCount") private var gridColumnCount: Int = 3
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
     @AppStorage("customPasscodeResult") private var customPasscodeResult: String = ""
@@ -57,7 +58,18 @@ struct SettingsView: View {
 
                     Toggle("Mặc định bật Tua ngược", isOn: $defaultVideoReverseLoop)
                         .onChange(of: defaultVideoReverseLoop) { enabled in
-                            if enabled { defaultVideoLoop = true }
+                            if enabled {
+                                defaultVideoLoop = true
+                                defaultAutoPlayNextVideo = false
+                            }
+                        }
+
+                    Toggle("Mặc định bật Phát tiếp video kế tiếp", isOn: $defaultAutoPlayNextVideo)
+                        .onChange(of: defaultAutoPlayNextVideo) { enabled in
+                            if enabled {
+                                defaultVideoReverseLoop = false
+                                defaultVideoLoop = false
+                            }
                         }
                 } header: {
                     Text("Trình phát Video")
