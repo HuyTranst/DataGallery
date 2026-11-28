@@ -13,6 +13,7 @@ struct MediaViewerView: View {
     @State private var showingMoveSheet: Bool = false
     @State private var showingDeleteConfirm: Bool = false
     @State private var showingExportDialog: Bool = false
+    @State private var showingImageEditor: Bool = false
     @State private var shareFileURL: URL?
     @State private var showingSavedSuccessAlert: Bool = false
 
@@ -120,6 +121,22 @@ struct MediaViewerView: View {
         .sheet(isPresented: $showingSlideshowSheet) {
             SlideshowSettingsSheet(interval: $slideshowInterval)
         }
+        .sheet(isPresented: $showingImageEditor) {
+            if let item = currentItem, item.type == .image {
+                ImageEditorView(item: item) { savedURL in
+                    if let updated = dataManager.allItems.first(where: { $0.url == savedURL }) {
+                        if let existingIdx = items.firstIndex(where: { $0.url == savedURL }) {
+                            items[existingIdx] = updated
+                            currentIndex = existingIdx
+                        } else {
+                            items.insert(updated, at: currentIndex + 1)
+                            currentIndex = currentIndex + 1
+                        }
+                    }
+                }
+                .environmentObject(dataManager)
+            }
+        }
         .sheet(isPresented: Binding(
             get: { shareFileURL != nil },
             set: { if !$0 { shareFileURL = nil } }
@@ -211,6 +228,15 @@ struct MediaViewerView: View {
             Spacer()
 
             Menu {
+                if currentItem?.type == .image {
+                    Button {
+                        isSlideshowRunning = false
+                        showingImageEditor = true
+                    } label: {
+                        Label("Edit (Làm nét / Tăng phân giải)", systemImage: "wand.and.stars")
+                    }
+                }
+
                 Button {
                     isSlideshowRunning = false
                     showingExportDialog = true
@@ -252,62 +278,81 @@ struct MediaViewerView: View {
                     .padding(.horizontal, 24)
             }
 
-            HStack(spacing: 14) {
-                Button {
-                    isSlideshowRunning.toggle()
-                    elapsedSinceLastSlide = 0
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isSlideshowRunning ? "pause.fill" : "play.fill")
-                        Text(isSlideshowRunning ? "Dừng lướt" : "Tự chuyển ảnh")
-                            .font(.subheadline.weight(.semibold))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    Button {
+                        isSlideshowRunning.toggle()
+                        elapsedSinceLastSlide = 0
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isSlideshowRunning ? "pause.fill" : "play.fill")
+                            Text(isSlideshowRunning ? "Dừng lướt" : "Tự chuyển ảnh")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(isSlideshowRunning ? .black : .white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(isSlideshowRunning ? Color.white : Color.white.opacity(0.2))
+                        .clipShape(Capsule())
                     }
-                    .foregroundColor(isSlideshowRunning ? .black : .white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(isSlideshowRunning ? Color.white : Color.white.opacity(0.2))
-                    .clipShape(Capsule())
-                }
-                .disabled(items.count <= 1)
+                    .disabled(items.count <= 1)
 
-                Button {
-                    showingSlideshowSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "timer")
-                        Text("\(Int(slideshowInterval)) giây")
-                            .font(.subheadline.weight(.semibold))
+                    Button {
+                        showingSlideshowSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "timer")
+                            Text("\(Int(slideshowInterval)) giây")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.2))
+                        .clipShape(Capsule())
                     }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.2))
-                    .clipShape(Capsule())
-                }
 
-                Button {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        isFullScreenFill.toggle()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            isFullScreenFill.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isFullScreenFill
+                                  ? "arrow.down.right.and.arrow.up.left"
+                                  : "arrow.up.left.and.arrow.down.right")
+                            Text("Full")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(isFullScreenFill ? .black : .white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(isFullScreenFill ? Color.white : Color.white.opacity(0.2))
+                        .clipShape(Capsule())
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isFullScreenFill
-                              ? "arrow.down.right.and.arrow.up.left"
-                              : "arrow.up.left.and.arrow.down.right")
-                        Text("Full")
-                            .font(.subheadline.weight(.semibold))
+
+                    Button {
+                        isSlideshowRunning = false
+                        showingImageEditor = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "wand.and.stars")
+                            Text("Edit")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.2))
+                        .clipShape(Capsule())
                     }
-                    .foregroundColor(isFullScreenFill ? .black : .white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(isFullScreenFill ? Color.white : Color.white.opacity(0.2))
-                    .clipShape(Capsule())
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(Color.black.opacity(0.65))
             .clipShape(Capsule())
+            .padding(.horizontal, 12)
         }
         .padding(.bottom, 26)
     }

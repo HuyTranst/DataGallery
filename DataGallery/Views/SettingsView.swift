@@ -16,6 +16,7 @@ struct SettingsView: View {
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
     @AppStorage("aiVoiceProvider") private var aiVoiceProviderRaw: String = AIVoiceProvider.freeVietnamese.rawValue
     @AppStorage("openAIAPIKey") private var openAIAPIKey: String = ""
+    @AppStorage("geminiAPIKey") private var geminiAPIKey: String = ""
     @AppStorage("customPasscodeResult") private var customPasscodeResult: String = ""
 
     @State private var showingAudioPicker = false
@@ -277,7 +278,16 @@ struct SettingsView: View {
                     Text("Danh sách Giọng nói AI đã lưu")
                 }
 
-                // 5. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
+                // 5. Gemini AI Key cho chỉnh sửa ảnh (tùy chọn)
+                Section {
+                    SecureField("Nhập Gemini API Key (AIza...)", text: $geminiAPIKey)
+                } header: {
+                    Text("Gemini AI (Chỉnh sửa ảnh)")
+                } footer: {
+                    Text("Tùy chọn: nếu nhập Gemini API Key, bạn có thể nhấn nút Gemini AI trong trình Edit ảnh để tự động phân tích và đề xuất thông số làm nét/màu sắc tối ưu.")
+                }
+
+                // 6. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
                 Section {
                     HStack {
                         Text("Mã bảo vệ")
