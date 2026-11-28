@@ -133,10 +133,12 @@ struct ImageEditorView: View {
                     Button("Đặt lại") {
                         settings = ImageEditSettings()
                     }
-                    Button("Lưu") {
+                    Button {
                         showingSaveOptions = true
+                    } label: {
+                        Text("Lưu")
+                            .fontWeight(.semibold)
                     }
-                    .fontWeight(.semibold)
                 }
             }
             .preferredColorScheme(.dark)
