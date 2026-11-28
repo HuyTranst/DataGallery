@@ -12,6 +12,9 @@ struct MediaViewerView: View {
     @State private var isFullScreenFill: Bool = false
     @State private var showingMoveSheet: Bool = false
     @State private var showingDeleteConfirm: Bool = false
+    @State private var showingExportDialog: Bool = false
+    @State private var shareFileURL: URL?
+    @State private var showingSavedSuccessAlert: Bool = false
 
     // Cài đặt trình chiếu ảnh (Slideshow) & Full ảnh mặc định
     @AppStorage("slideshowIntervalSeconds") private var slideshowInterval: Double = 3.0
@@ -114,6 +117,43 @@ struct MediaViewerView: View {
         .sheet(isPresented: $showingSlideshowSheet) {
             SlideshowSettingsSheet(interval: $slideshowInterval)
         }
+        .sheet(isPresented: Binding(
+            get: { shareFileURL != nil },
+            set: { if !$0 { shareFileURL = nil } }
+        )) {
+            if let fileURL = shareFileURL {
+                ShareSheet(items: [fileURL])
+            }
+        }
+        .confirmationDialog(
+            "Export \(currentItem?.type == .video ? "video" : "ảnh")",
+            isPresented: $showingExportDialog,
+            titleVisibility: .visible
+        ) {
+            Button("Lưu vào Bộ sưu tập iOS") {
+                if let item = currentItem {
+                    Task {
+                        let ok = await dataManager.saveMediaToPhotosLibrary(item)
+                        if ok {
+                            showingSavedSuccessAlert = true
+                        }
+                    }
+                }
+            }
+            Button("Chia sẻ / Lưu tệp...") {
+                if let item = currentItem {
+                    shareFileURL = item.url
+                }
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("Bạn có muốn lưu vào Bộ sưu tập của iPhone không?")
+        }
+        .alert("Thành công", isPresented: $showingSavedSuccessAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Đã lưu vào Bộ sưu tập của iPhone.")
+        }
         .confirmationDialog(
             "Xóa mục này?",
             isPresented: $showingDeleteConfirm,
@@ -168,6 +208,13 @@ struct MediaViewerView: View {
             Spacer()
 
             Menu {
+                Button {
+                    isSlideshowRunning = false
+                    showingExportDialog = true
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+
                 Button {
                     isSlideshowRunning = false
                     showingMoveSheet = true

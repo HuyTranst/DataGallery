@@ -7,20 +7,119 @@ private final class PlayerLayerContainerView: UIView {
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
-private struct AVPlayerSurfaceView: UIViewRepresentable {
-    let player: AVPlayer
+/// UIScrollView hỗ trợ phóng to 2 ngón tay, kéo xem và giữ cố định vị trí zoom kể cả khi tua ngược/lặp
+private final class ZoomableVideoScrollView: UIScrollView {
+    let videoView = PlayerLayerContainerView()
 
-    func makeUIView(context: Context) -> PlayerLayerContainerView {
-        let view = PlayerLayerContainerView()
-        view.backgroundColor = .clear
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspect
-        return view
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        videoView.backgroundColor = .clear
+        videoView.playerLayer.videoGravity = .resizeAspect
+        addSubview(videoView)
     }
 
-    func updateUIView(_ uiView: PlayerLayerContainerView, context: Context) {
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if zoomScale == 1.0, bounds.size != .zero {
+            videoView.frame = bounds
+            contentSize = bounds.size
+        }
+    }
+}
+
+private struct AVPlayerSurfaceView: UIViewRepresentable {
+    let player: AVPlayer
+    let url: URL
+    var onSingleTap: () -> Void
+
+    func makeUIView(context: Context) -> ZoomableVideoScrollView {
+        let scrollView = ZoomableVideoScrollView()
+        scrollView.delegate = context.coordinator
+        scrollView.maximumZoomScale = 5.0
+        scrollView.minimumZoomScale = 1.0
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.bouncesZoom = true
+        scrollView.backgroundColor = .clear
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.videoView.playerLayer.player = player
+
+        context.coordinator.videoView = scrollView.videoView
+        context.coordinator.scrollView = scrollView
+
+        let doubleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleSingleTap)
+        )
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        scrollView.addGestureRecognizer(singleTap)
+
+        return scrollView
+    }
+
+    func updateUIView(_ uiView: ZoomableVideoScrollView, context: Context) {
+        if uiView.videoView.playerLayer.player !== player {
+            uiView.videoView.playerLayer.player = player
+        }
+        if context.coordinator.currentURL != url {
+            context.coordinator.currentURL = url
+            uiView.setZoomScale(1.0, animated: false)
+        }
+        context.coordinator.onSingleTap = onSingleTap
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(url: url, onSingleTap: onSingleTap)
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var currentURL: URL
+        var onSingleTap: () -> Void
+        weak var videoView: PlayerLayerContainerView?
+        weak var scrollView: ZoomableVideoScrollView?
+
+        init(url: URL, onSingleTap: @escaping () -> Void) {
+            self.currentURL = url
+            self.onSingleTap = onSingleTap
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            videoView
+        }
+
+        @objc func handleSingleTap() {
+            onSingleTap()
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let scrollView else { return }
+            if scrollView.zoomScale > 1.05 {
+                scrollView.setZoomScale(1.0, animated: true)
+            } else {
+                let point = gesture.location(in: videoView)
+                let zoomScale: CGFloat = 2.5
+                let width = scrollView.bounds.width / zoomScale
+                let height = scrollView.bounds.height / zoomScale
+                let rect = CGRect(
+                    x: point.x - width / 2,
+                    y: point.y - height / 2,
+                    width: width,
+                    height: height
+                )
+                scrollView.zoom(to: rect, animated: true)
+            }
         }
     }
 }
@@ -70,14 +169,12 @@ struct VideoPlayerView: View {
     var body: some View {
         ZStack {
             if let player {
-                AVPlayerSurfaceView(player: player)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControls.toggle()
-                        }
+                AVPlayerSurfaceView(player: player, url: url) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showControls.toggle()
                     }
+                }
+                .ignoresSafeArea()
             } else {
                 ProgressView()
                     .tint(.white)

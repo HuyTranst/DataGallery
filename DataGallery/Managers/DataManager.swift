@@ -390,6 +390,30 @@ final class DataManager: ObservableObject {
         }
     }
 
+    /// Lưu một ảnh hoặc video từ thư mục `data` vào Bộ sưu tập ảnh (Photos) của iOS
+    func saveMediaToPhotosLibrary(_ item: MediaItem) async -> Bool {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            lastErrorMessage = "Ứng dụng chưa được cấp quyền lưu vào Bộ sưu tập ảnh."
+            return false
+        }
+
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                switch item.type {
+                case .image:
+                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: item.url)
+                case .video:
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: item.url)
+                }
+            }
+            return true
+        } catch {
+            lastErrorMessage = "Không thể lưu vào Bộ sưu tập: \(error.localizedDescription)"
+            return false
+        }
+    }
+
     private func copyFileRepresentation(
         from provider: NSItemProvider,
         typeIdentifier: String,

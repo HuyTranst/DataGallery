@@ -22,6 +22,9 @@ struct GalleryGridView: View {
     @State private var importedAssetIDsToConfirmDelete: [String] = []
     @State private var showingDeleteOriginalAlert: Bool = false
     @State private var exportedZipURL: URL?
+    @State private var itemToExport: MediaItem?
+    @State private var shareFileURL: URL?
+    @State private var showingSavedSuccessAlert: Bool = false
 
     @State private var viewerContext: ViewerContext?
 
@@ -74,6 +77,12 @@ struct GalleryGridView: View {
                                 }
                                 .contextMenu {
                                     if !isSelecting {
+                                        Button {
+                                            itemToExport = item
+                                        } label: {
+                                            Label("Export", systemImage: "square.and.arrow.up")
+                                        }
+
                                         Button {
                                             selectedURLs = [item.url]
                                             showingMoveSheet = true
@@ -197,6 +206,50 @@ struct GalleryGridView: View {
             if let zipURL = exportedZipURL {
                 ShareSheet(items: [zipURL])
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { shareFileURL != nil },
+            set: { if !$0 { shareFileURL = nil } }
+        )) {
+            if let fileURL = shareFileURL {
+                ShareSheet(items: [fileURL])
+            }
+        }
+        .confirmationDialog(
+            "Export \(itemToExport?.type == .video ? "video" : "ảnh")",
+            isPresented: Binding(
+                get: { itemToExport != nil },
+                set: { if !$0 { itemToExport = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Lưu vào Bộ sưu tập iOS") {
+                if let item = itemToExport {
+                    Task {
+                        let ok = await dataManager.saveMediaToPhotosLibrary(item)
+                        if ok {
+                            showingSavedSuccessAlert = true
+                        }
+                    }
+                }
+                itemToExport = nil
+            }
+            Button("Chia sẻ / Lưu tệp...") {
+                if let item = itemToExport {
+                    shareFileURL = item.url
+                }
+                itemToExport = nil
+            }
+            Button("Hủy", role: .cancel) {
+                itemToExport = nil
+            }
+        } message: {
+            Text("Bạn có muốn lưu \(itemToExport?.type == .video ? "video" : "ảnh") này vào Bộ sưu tập của iPhone không?")
+        }
+        .alert("Thành công", isPresented: $showingSavedSuccessAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Đã lưu vào Bộ sưu tập của iPhone.")
         }
         .sheet(isPresented: $showingMoveSheet) {
             MoveToAlbumSheet(itemsToMove: selectedItems) {
