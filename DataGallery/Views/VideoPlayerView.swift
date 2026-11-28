@@ -136,6 +136,11 @@ struct VideoPlayerView: View {
     @AppStorage("defaultVideoReverseLoop") private var defaultVideoReverseLoop: Bool = false
     @AppStorage("defaultAutoPlayNextVideo") private var defaultAutoPlayNextVideo: Bool = false
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
+    @AppStorage("videoVoiceText") private var videoVoiceText: String = ""
+    @AppStorage("videoVoiceEnabled") private var videoVoiceEnabled: Bool = false
+
+    @StateObject private var voiceController = VoiceOverlayController()
+    @State private var showingVoiceSheet: Bool = false
 
     @State private var player: AVPlayer?
     @State private var audioPlayer: AVPlayer?
@@ -250,6 +255,21 @@ struct VideoPlayerView: View {
         }
         .onChange(of: selectedReverseMusicFilename) { _ in
             syncAudioState()
+        }
+        .onChange(of: videoVoiceEnabled) { _ in
+            syncVoiceState()
+        }
+        .onChange(of: videoVoiceText) { _ in
+            syncVoiceState()
+        }
+        .sheet(isPresented: $showingVoiceSheet) {
+            VoiceTextEditorSheet(
+                voiceText: $videoVoiceText,
+                isVoiceEnabled: $videoVoiceEnabled,
+                onPreview: { text in
+                    voiceController.previewSpeak(text: text)
+                }
+            )
         }
     }
 
@@ -405,6 +425,22 @@ struct VideoPlayerView: View {
                         .clipShape(Capsule())
                     }
 
+                    // Nút thêm giọng nói đọc văn bản (nữ dịu dàng, phát ngẫu nhiên song song với nhạc)
+                    Button {
+                        showingVoiceSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "waveform" : "text.bubble")
+                            Text("Giọng nói")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .black : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.white : Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+
                     // Bật/Tắt tiếng
                     Button {
                         isMuted.toggle()
@@ -482,6 +518,7 @@ struct VideoPlayerView: View {
     private func cleanupPlayer() {
         stopReverseTimer()
         cleanupAudioPlayer()
+        voiceController.stop()
         player?.pause()
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
@@ -517,13 +554,23 @@ struct VideoPlayerView: View {
             player.playImmediately(atRate: playbackSpeed)
         }
         syncAudioState()
+        syncVoiceState()
     }
 
     private func pause() {
         stopReverseTimer()
         player?.pause()
         audioPlayer?.pause()
+        voiceController.stop()
         isPlaying = false
+    }
+
+    private func syncVoiceState() {
+        if isPlaying && isActive && videoVoiceEnabled && !videoVoiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            voiceController.startRandomSchedule(text: videoVoiceText, videoDuration: duration)
+        } else {
+            voiceController.stop()
+        }
     }
 
     /// Quản lý âm thanh:
@@ -674,5 +721,63 @@ struct VideoPlayerView: View {
             return String(format: "%.1fx", speed)
         }
         return String(format: "%.2fx", speed)
+    }
+}
+
+/// Khung nhập văn bản để chuyển thành giọng nói nữ dịu dàng phát ngẫu nhiên trong lúc xem video
+private struct VoiceTextEditorSheet: View {
+    @Binding var voiceText: String
+    @Binding var isVoiceEnabled: Bool
+    var onPreview: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    Toggle("Bật phát giọng nói ngẫu nhiên khi xem video", isOn: $isVoiceEnabled)
+                }
+
+                Section {
+                    TextEditor(text: $voiceText)
+                        .frame(minHeight: 160)
+                } header: {
+                    Text("Nội dung văn bản")
+                } footer: {
+                    Text("Mẹo: Nếu nhập nhiều dòng, mỗi lần phát ứng dụng sẽ chọn ngẫu nhiên một câu để đọc bằng giọng nữ dịu dàng song song với nhạc và video.")
+                }
+
+                Section {
+                    Button {
+                        onPreview(voiceText)
+                    } label: {
+                        Label("Nghe thử giọng nữ dịu dàng", systemImage: "play.circle.fill")
+                    }
+                    .disabled(voiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if !voiceText.isEmpty {
+                        Button(role: .destructive) {
+                            voiceText = ""
+                            isVoiceEnabled = false
+                        } label: {
+                            Label("Xóa văn bản", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Thêm giọng nói")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") {
+                        if !voiceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            isVoiceEnabled = true
+                        }
+                        dismiss()
+                    }
+                }
+            }
+        }
     }
 }
