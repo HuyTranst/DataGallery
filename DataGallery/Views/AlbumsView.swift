@@ -34,6 +34,7 @@ struct AlbumsView: View {
     @State private var showingCreateAlert = false
     @State private var newAlbumName = ""
     @State private var showingSettings = false
+    @State private var showingWiFiTransfer = false
     @State private var showingReorderSheet = false
 
     @State private var albumToRename: AlbumItem?
@@ -190,6 +191,12 @@ struct AlbumsView: View {
                 }
 
                 Button {
+                    showingWiFiTransfer = true
+                } label: {
+                    Image(systemName: "wifi")
+                }
+
+                Button {
                     showingSettings = true
                 } label: {
                     Image(systemName: "gearshape")
@@ -198,6 +205,10 @@ struct AlbumsView: View {
         }
         .sheet(isPresented: $showingSettings) {
             SettingsView()
+                .environmentObject(dataManager)
+        }
+        .sheet(isPresented: $showingWiFiTransfer) {
+            WiFiTransferView()
                 .environmentObject(dataManager)
         }
         .sheet(isPresented: $showingReorderSheet) {

@@ -24,6 +24,7 @@ struct SettingsView: View {
     @State private var showingAudioPicker = false
     @State private var showingVoiceFilePicker = false
     @State private var showingDuplicateFinder = false
+    @State private var showingWiFiTransfer = false
     @State private var newVoiceTitle: String = ""
     @State private var newVoiceText: String = ""
     @State private var isGeneratingVoice: Bool = false
@@ -333,17 +334,23 @@ struct SettingsView: View {
                     Text("Danh sách Giọng nói AI đã lưu")
                 }
 
-                // 5. Dọn dẹp & Tìm file trùng lặp
+                // 5. Dọn dẹp & Chuyển file qua Wi-Fi
                 Section {
+                    Button {
+                        showingWiFiTransfer = true
+                    } label: {
+                        Label("Mở Server Wi-Fi (Chuyển từ máy tính)", systemImage: "wifi")
+                    }
+
                     Button {
                         showingDuplicateFinder = true
                     } label: {
                         Label("Quét & Xóa file trùng lặp trong data", systemImage: "doc.on.doc")
                     }
                 } header: {
-                    Text("Quản lý dung lượng")
+                    Text("Kết nối & Quản lý dung lượng")
                 } footer: {
-                    Text("Quét toàn bộ ảnh và video trong data để tìm các tệp giống nhau hoàn toàn, hiển thị so sánh để bạn chọn xóa giải phóng bộ nhớ.")
+                    Text("Server Wi-Fi cho phép gửi ảnh/video từ trình duyệt máy tính vào Album qua mạng nội bộ (giống AirDroid).")
                 }
 
                 // 6. Gemini AI Key & OpenAI Key (tùy chọn)
@@ -450,6 +457,10 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showingDuplicateFinder) {
                 DuplicateFinderView()
+                    .environmentObject(dataManager)
+            }
+            .sheet(isPresented: $showingWiFiTransfer) {
+                WiFiTransferView()
                     .environmentObject(dataManager)
             }
             .onAppear {
