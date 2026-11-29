@@ -319,6 +319,21 @@ struct ImageEditorView: View {
                             }
 
                             presetButton(
+                                title: "Làm đẹp",
+                                icon: "sparkles.rectangle.stack",
+                                active: settings.beauty >= 0.4
+                            ) {
+                                if settings.beauty >= 0.4 {
+                                    settings.beauty = 0.0
+                                } else {
+                                    settings.beauty = 0.65
+                                    if settings.skinSmooth == 0.0 {
+                                        settings.skinSmooth = 0.45
+                                    }
+                                }
+                            }
+
+                            presetButton(
                                 title: "Mịn da",
                                 icon: "face.smiling",
                                 active: settings.skinSmooth >= 0.4
@@ -327,7 +342,6 @@ struct ImageEditorView: View {
                                     settings.skinSmooth = 0.0
                                 } else {
                                     settings.skinSmooth = 0.65
-                                    if settings.brightness < 0.03 { settings.brightness = 0.04 }
                                 }
                             }
 
@@ -373,6 +387,7 @@ struct ImageEditorView: View {
                     // Thanh trượt tinh chỉnh chi tiết
                     ScrollView {
                         VStack(spacing: 12) {
+                            sliderRow(title: "Làm đẹp", value: $settings.beauty, range: 0...1.0)
                             sliderRow(title: "Mịn da", value: $settings.skinSmooth, range: 0...1.0)
                             sliderRow(title: "Độ nét", value: $settings.sharpness, range: 0...2.0)
                             sliderRow(title: "Khử nhiễu", value: $settings.denoise, range: 0...1.0)
