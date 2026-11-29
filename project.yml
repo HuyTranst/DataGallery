@@ -48,6 +48,8 @@ targets:
         NSLocalNetworkUsageDescription: "Ứng dụng cần quyền truy cập mạng cục bộ để mở máy chủ Wi-Fi nhận ảnh và video từ máy tính."
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        LSApplicationQueriesSchemes:
+          - apple-magnifier
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.huytranst.datagallery

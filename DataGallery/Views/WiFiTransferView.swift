@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// Màn hình bật/tắt Wi-Fi Server (giống AirDroid) để nhận ảnh & video từ máy tính trong mạng local
+/// Màn hình bật/tắt Wi-Fi Server (giống AirDroid) để nhận ảnh, video và file .ipa cài đặt qua TrollStore
 struct WiFiTransferView: View {
     @EnvironmentObject private var dataManager: DataManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @StateObject private var server = WiFiTransferServer()
+    @State private var shareIPAURL: URL?
 
     var body: some View {
         NavigationView {
@@ -64,7 +66,58 @@ struct WiFiTransferView: View {
                 } header: {
                     Text("Kết nối Wi-Fi Local")
                 } footer: {
-                    Text("Giữ màn hình này mở trong lúc chuyển ảnh/video từ máy tính. Bạn có thể chọn Album đích hoặc tạo Album mới ngay trên trình duyệt máy tính.")
+                    Text("Giữ màn hình này mở trong lúc chuyển ảnh/video hoặc .ipa từ máy tính.")
+                }
+
+                // Danh sách file .IPA đã lưu trong Documents/data/ipa để cài bằng TrollStore
+                Section {
+                    if dataManager.ipaFiles.isEmpty {
+                        Text("Chưa có file .ipa nào. Bạn có thể tải file .ipa lên từ mục Upload .IPA ở cuối trang web.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(dataManager.ipaFiles, id: \.self) { ipaURL in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Image(systemName: "app.badge.fill")
+                                        .foregroundColor(.indigo)
+                                    Text(ipaURL.lastPathComponent)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        installWithTrollStore(ipaURL: ipaURL)
+                                    } label: {
+                                        Label("Cài bằng TrollStore", systemImage: "arrow.down.app.fill")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+
+                                    Button {
+                                        shareIPAURL = ipaURL
+                                    } label: {
+                                        Label("Chia sẻ / Tệp", systemImage: "square.and.arrow.up")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    dataManager.deleteIPAFile(at: ipaURL)
+                                } label: {
+                                    Label("Xóa", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("File .IPA đã lưu (data/ipa)")
+                } footer: {
+                    Text("Nhấn \"Cài bằng TrollStore\" để mở trực tiếp TrollStore cài đặt, hoặc dùng \"Chia sẻ / Tệp\" để lưu ra Files.")
                 }
 
                 Section {
@@ -80,7 +133,7 @@ struct WiFiTransferView: View {
                         }
                     }
                 } header: {
-                    Text("Tệp vừa nhận (\(server.receivedLog.count))")
+                    Text("Nhật ký truyền tệp (\(server.receivedLog.count))")
                 }
             }
             .navigationTitle("Chuyển qua Wi-Fi")
@@ -93,14 +146,41 @@ struct WiFiTransferView: View {
                     }
                 }
             }
+            .sheet(isPresented: Binding(
+                get: { shareIPAURL != nil },
+                set: { if !$0 { shareIPAURL = nil } }
+            )) {
+                if let url = shareIPAURL {
+                    ShareSheet(items: [url])
+                }
+            }
             .onAppear {
                 UIApplication.shared.isIdleTimerDisabled = true
+                dataManager.reloadData()
                 server.start()
             }
             .onDisappear {
                 UIApplication.shared.isIdleTimerDisabled = false
                 server.stop()
             }
+        }
+    }
+
+    private func installWithTrollStore(ipaURL: URL) {
+        if !server.isRunning {
+            server.start()
+        }
+        let encodedName = ipaURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ipaURL.lastPathComponent
+        let localHTTPURL = "http://127.0.0.1:8080/ipa?name=\(encodedName)"
+        let encodedHTTP = localHTTPURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? localHTTPURL
+        if let trollURL = URL(string: "apple-magnifier://install?url=\(encodedHTTP)") {
+            openURL(trollURL) { accepted in
+                if !accepted {
+                    shareIPAURL = ipaURL
+                }
+            }
+        } else {
+            shareIPAURL = ipaURL
         }
     }
 }

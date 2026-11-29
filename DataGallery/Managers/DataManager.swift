@@ -20,6 +20,7 @@ final class DataManager: ObservableObject {
     @Published private(set) var albums: [AlbumItem] = []
     @Published private(set) var musicFiles: [URL] = []
     @Published private(set) var voiceFiles: [URL] = []
+    @Published private(set) var ipaFiles: [URL] = []
     @Published var isImporting: Bool = false
     @Published var importProgressText: String = ""
     @Published var lastErrorMessage: String?
@@ -52,6 +53,11 @@ final class DataManager: ObservableObject {
         dataDirectoryURL.appendingPathComponent("voices", isDirectory: true)
     }
 
+    /// Đường dẫn thư mục chứa file cài đặt `.ipa` (`Documents/data/ipa`)
+    var ipaDirectoryURL: URL {
+        dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true)
+    }
+
     private init() {
         ensureDataDirectoryExists()
         reloadData()
@@ -67,6 +73,9 @@ final class DataManager: ObservableObject {
         }
         if !fileManager.fileExists(atPath: voicesDirectoryURL.path) {
             try? fileManager.createDirectory(at: voicesDirectoryURL, withIntermediateDirectories: true)
+        }
+        if !fileManager.fileExists(atPath: ipaDirectoryURL.path) {
+            try? fileManager.createDirectory(at: ipaDirectoryURL, withIntermediateDirectories: true)
         }
     }
 
@@ -90,7 +99,7 @@ final class DataManager: ObservableObject {
             let subdirs = contents.filter { url in
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
                 let lowerName = url.lastPathComponent.lowercased()
-                return isDir && lowerName != "music" && lowerName != "voices"
+                return isDir && lowerName != "music" && lowerName != "voices" && lowerName != "ipa"
             }.sorted {
                 $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
             }
@@ -115,6 +124,33 @@ final class DataManager: ObservableObject {
         self.albums = collectedAlbums
         self.musicFiles = scanAudioFiles(in: musicDirectoryURL)
         self.voiceFiles = scanAudioFiles(in: voicesDirectoryURL)
+        self.ipaFiles = scanIPAFiles(in: ipaDirectoryURL)
+    }
+
+    private func scanIPAFiles(in directory: URL) -> [URL] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return contents.filter { url in
+            let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            return isFile && url.pathExtension.lowercased() == "ipa"
+        }.sorted {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    /// Xóa file `.ipa` khỏi `Documents/data/ipa`
+    func deleteIPAFile(at url: URL) {
+        do {
+            try fileManager.removeItem(at: url)
+            reloadData()
+        } catch {
+            lastErrorMessage = "Không thể xóa file .ipa: \(error.localizedDescription)"
+        }
     }
 
     private func scanAudioFiles(in directory: URL) -> [URL] {

@@ -200,6 +200,18 @@ final class WiFiTransferServer: ObservableObject {
                 contentLength: contentLength,
                 initialBody: initialBody
             )
+        } else if method == "POST" && path == "/upload-ipa" {
+            let encodedName = headers["x-file-name"] ?? "app_\(Int(Date().timeIntervalSince1970)).ipa"
+            let rawFilename = encodedName.removingPercentEncoding ?? encodedName
+            handleStreamingIPAUpload(
+                connection: connection,
+                filename: rawFilename,
+                contentLength: contentLength,
+                initialBody: initialBody
+            )
+        } else if method == "GET" && path == "/ipa" {
+            let nameParam = urlComponents?.queryItems?.first(where: { $0.name == "name" })?.value ?? ""
+            handleServeIPAFile(filename: nameParam, connection: connection)
         } else {
             sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
         }
@@ -406,6 +418,80 @@ final class WiFiTransferServer: ObservableObject {
         case "mov": return "video/quicktime"
         default: return "application/octet-stream"
         }
+    }
+
+    // MARK: - Upload & Phục vụ file .IPA cho TrollStore
+
+    private func handleServeIPAFile(filename: String, connection: NWConnection) {
+        let safeName = sanitizeFilename(filename)
+        let ipaURL = dataDirectoryURL
+            .appendingPathComponent("ipa", isDirectory: true)
+            .appendingPathComponent(safeName)
+
+        guard !safeName.isEmpty,
+              FileManager.default.fileExists(atPath: ipaURL.path),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: ipaURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+              let handle = try? FileHandle(forReadingFrom: ipaURL) else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("IPA Not Found".utf8))
+            return
+        }
+
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(fileSize)\r\nContent-Disposition: attachment; filename=\"\(safeName)\"\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] err in
+            if err != nil {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            self?.streamNextFileChunk(connection: connection, handle: handle)
+        })
+    }
+
+    private func handleStreamingIPAUpload(
+        connection: NWConnection,
+        filename: String,
+        contentLength: Int64,
+        initialBody: Data
+    ) {
+        let fm = FileManager.default
+        let ipaDir = dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true)
+        try? fm.createDirectory(at: ipaDir, withIntermediateDirectories: true)
+
+        var safeFile = sanitizeFilename(filename)
+        if !safeFile.lowercased().hasSuffix(".ipa") {
+            safeFile += ".ipa"
+        }
+        let destURL = uniqueFileURL(in: ipaDir, preferred: safeFile, fm: fm)
+
+        fm.createFile(atPath: destURL.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: destURL) else {
+            sendResponse(connection: connection, status: "500 Internal Server Error", contentType: "application/json", body: Data("{\"ok\":false}".utf8))
+            return
+        }
+
+        var receivedBytes: Int64 = 0
+        if !initialBody.isEmpty {
+            let toWrite = Int64(initialBody.count) > contentLength
+                ? Data(initialBody.prefix(Int(contentLength)))
+                : initialBody
+            try? handle.write(contentsOf: toWrite)
+            receivedBytes += Int64(toWrite.count)
+        }
+
+        if receivedBytes >= contentLength {
+            finishUpload(handle: handle, destURL: destURL, albumName: "IPA (TrollStore)", connection: connection)
+            return
+        }
+
+        receiveUploadChunk(
+            connection: connection,
+            handle: handle,
+            destURL: destURL,
+            albumName: "IPA (TrollStore)",
+            receivedBytes: receivedBytes,
+            contentLength: contentLength
+        )
     }
 
     // MARK: - Xử lý Upload Streaming
@@ -716,6 +802,16 @@ final class WiFiTransferServer: ObservableObject {
               <div id="gridContainer" class="grid"></div>
               <div id="emptyBox" class="empty" style="display:none;">Chưa có ảnh hoặc video nào trong mục này.</div>
             </div>
+
+            <div class="card">
+              <h2 style="margin:0 0 6px;font-size:18px;">Upload file .IPA (Tùy chọn cài qua TrollStore)</h2>
+              <p class="sub">Gửi tệp <code>.ipa</code> từ máy tính vào thư mục <code>data/ipa</code> trên iPhone để bấm cài trực tiếp bằng TrollStore.</p>
+              <div class="row">
+                <input id="ipaInput" type="file" accept=".ipa" />
+                <button onclick="uploadIPA()">Tải lên .IPA</button>
+              </div>
+              <div id="ipaStatus" style="font-size:13px;color:#38bdf8;"></div>
+            </div>
           </div>
 
           <div id="previewModal" class="modal" onclick="closePreview(event)">
@@ -961,6 +1057,33 @@ final class WiFiTransferServer: ObservableObject {
               uploadFiles(e.dataTransfer.files);
             });
             document.getElementById('fileInput').addEventListener('change', e => uploadFiles(e.target.files));
+
+            async function uploadIPA() {
+              const input = document.getElementById('ipaInput');
+              const status = document.getElementById('ipaStatus');
+              if (!input.files || !input.files.length) {
+                status.textContent = 'Vui lòng chọn file .ipa trước.';
+                return;
+              }
+              const file = input.files[0];
+              status.textContent = `Đang tải lên ${file.name}...`;
+              try {
+                const res = await fetch('/upload-ipa', {
+                  method: 'POST',
+                  headers: { 'X-File-Name': encodeURIComponent(file.name) },
+                  body: file
+                });
+                const json = await res.json();
+                if (json.ok) {
+                  status.textContent = `✓ Đã lưu ${json.file} vào iPhone! Trên iPhone hãy bấm "Cài bằng TrollStore".`;
+                  input.value = '';
+                } else {
+                  status.textContent = '✗ Lỗi tải file .ipa.';
+                }
+              } catch (e) {
+                status.textContent = '✗ Mất kết nối khi tải .ipa.';
+              }
+            }
 
             loadAlbums();
           </script>
