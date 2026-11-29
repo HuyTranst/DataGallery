@@ -9,6 +9,11 @@ struct WiFiTransferView: View {
     @StateObject private var server = WiFiTransferServer()
     @State private var shareIPAURL: URL?
 
+    // Quản lý chọn nhiều / xóa / clear danh sách .IPA
+    @State private var isSelectingIPA: Bool = false
+    @State private var selectedIPAs: Set<URL> = []
+    @State private var showingClearAllIPAConfirm: Bool = false
+
     var body: some View {
         NavigationView {
             Form {
@@ -76,32 +81,95 @@ struct WiFiTransferView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
+                        // Thanh công cụ Chọn / Chọn tất cả / Xóa / Clear danh sách
+                        HStack(spacing: 10) {
+                            Button(isSelectingIPA ? "Xong" : "Chọn") {
+                                isSelectingIPA.toggle()
+                                if !isSelectingIPA { selectedIPAs.removeAll() }
+                            }
+                            .font(.caption.weight(.semibold))
+
+                            if isSelectingIPA {
+                                Button("Chọn tất cả") {
+                                    selectedIPAs = Set(dataManager.ipaFiles)
+                                }
+                                .font(.caption)
+                                .disabled(selectedIPAs.count == dataManager.ipaFiles.count)
+
+                                Button("Bỏ chọn") {
+                                    selectedIPAs.removeAll()
+                                }
+                                .font(.caption)
+                                .disabled(selectedIPAs.isEmpty)
+
+                                Spacer()
+
+                                Button(role: .destructive) {
+                                    dataManager.deleteIPAFiles(at: Array(selectedIPAs))
+                                    selectedIPAs.removeAll()
+                                    isSelectingIPA = false
+                                } label: {
+                                    Text("Xóa (\(selectedIPAs.count))")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .disabled(selectedIPAs.isEmpty)
+                            } else {
+                                Spacer()
+                                Button(role: .destructive) {
+                                    showingClearAllIPAConfirm = true
+                                } label: {
+                                    Text("Clear danh sách")
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderless)
+
                         ForEach(dataManager.ipaFiles, id: \.self) { ipaURL in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Image(systemName: "app.badge.fill")
-                                        .foregroundColor(.indigo)
-                                    Text(ipaURL.lastPathComponent)
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
+                            HStack(spacing: 10) {
+                                if isSelectingIPA {
+                                    Image(systemName: selectedIPAs.contains(ipaURL) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundColor(selectedIPAs.contains(ipaURL) ? .blue : .secondary)
+                                        .font(.title3)
+                                        .onTapGesture {
+                                            toggleIPASelection(ipaURL)
+                                        }
                                 }
 
-                                HStack(spacing: 10) {
-                                    Button {
-                                        installWithTrollStore(ipaURL: ipaURL)
-                                    } label: {
-                                        Label("Cài bằng TrollStore", systemImage: "arrow.down.app.fill")
-                                            .font(.caption.weight(.semibold))
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Image(systemName: "app.badge.fill")
+                                            .foregroundColor(.indigo)
+                                        Text(ipaURL.lastPathComponent)
+                                            .font(.subheadline.weight(.semibold))
+                                            .lineLimit(1)
                                     }
-                                    .buttonStyle(.borderedProminent)
 
-                                    Button {
-                                        shareIPAURL = ipaURL
-                                    } label: {
-                                        Label("Chia sẻ / Tệp", systemImage: "square.and.arrow.up")
-                                            .font(.caption.weight(.semibold))
+                                    if !isSelectingIPA {
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                installWithTrollStore(ipaURL: ipaURL)
+                                            } label: {
+                                                Label("Cài bằng TrollStore", systemImage: "arrow.down.app.fill")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                            .buttonStyle(.borderedProminent)
+
+                                            Button {
+                                                shareIPAURL = ipaURL
+                                            } label: {
+                                                Label("Chia sẻ / Tệp", systemImage: "square.and.arrow.up")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                            .buttonStyle(.bordered)
+                                        }
                                     }
-                                    .buttonStyle(.bordered)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if isSelectingIPA {
+                                    toggleIPASelection(ipaURL)
                                 }
                             }
                             .padding(.vertical, 4)
@@ -115,11 +183,12 @@ struct WiFiTransferView: View {
                         }
                     }
                 } header: {
-                    Text("File .IPA đã lưu (data/ipa)")
+                    Text("File .IPA đã lưu (\(dataManager.ipaFiles.count))")
                 } footer: {
                     Text("Nhấn \"Cài bằng TrollStore\" để mở trực tiếp TrollStore cài đặt, hoặc dùng \"Chia sẻ / Tệp\" để lưu ra Files.")
                 }
 
+                // Nhật ký truyền tệp kèm nút Clear nhật ký
                 Section {
                     if server.receivedLog.isEmpty {
                         Text("Chưa có tệp nào được gửi trong phiên này.")
@@ -133,7 +202,17 @@ struct WiFiTransferView: View {
                         }
                     }
                 } header: {
-                    Text("Nhật ký truyền tệp (\(server.receivedLog.count))")
+                    HStack {
+                        Text("Nhật ký truyền tệp (\(server.receivedLog.count))")
+                        Spacer()
+                        if !server.receivedLog.isEmpty {
+                            Button("Clear nhật ký") {
+                                server.clearLog()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .textCase(nil)
+                        }
+                    }
                 }
             }
             .navigationTitle("Chuyển qua Wi-Fi")
@@ -145,6 +224,18 @@ struct WiFiTransferView: View {
                         dismiss()
                     }
                 }
+            }
+            .confirmationDialog(
+                "Xóa toàn bộ \(dataManager.ipaFiles.count) file .ipa?",
+                isPresented: $showingClearAllIPAConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Xóa tất cả file .ipa", role: .destructive) {
+                    dataManager.deleteIPAFiles(at: dataManager.ipaFiles)
+                    selectedIPAs.removeAll()
+                    isSelectingIPA = false
+                }
+                Button("Hủy", role: .cancel) {}
             }
             .sheet(isPresented: Binding(
                 get: { shareIPAURL != nil },
@@ -163,6 +254,14 @@ struct WiFiTransferView: View {
                 UIApplication.shared.isIdleTimerDisabled = false
                 server.stop()
             }
+        }
+    }
+
+    private func toggleIPASelection(_ url: URL) {
+        if selectedIPAs.contains(url) {
+            selectedIPAs.remove(url)
+        } else {
+            selectedIPAs.insert(url)
         }
     }
 

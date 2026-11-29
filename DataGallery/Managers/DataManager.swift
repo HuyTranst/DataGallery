@@ -153,6 +153,14 @@ final class DataManager: ObservableObject {
         }
     }
 
+    /// Xóa nhiều file `.ipa` hoặc dọn sạch toàn bộ `Documents/data/ipa`
+    func deleteIPAFiles(at urls: [URL]) {
+        for url in urls {
+            try? fileManager.removeItem(at: url)
+        }
+        reloadData()
+    }
+
     private func scanAudioFiles(in directory: URL) -> [URL] {
         guard let contents = try? fileManager.contentsOfDirectory(
             at: directory,

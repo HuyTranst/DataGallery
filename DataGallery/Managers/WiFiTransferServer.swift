@@ -87,6 +87,12 @@ final class WiFiTransferServer: ObservableObject {
         }
     }
 
+    func clearLog() {
+        DispatchQueue.main.async {
+            self.receivedLog.removeAll()
+        }
+    }
+
     // MARK: - Xử lý HTTP Request & Streaming
 
     private func handleConnection(_ connection: NWConnection) {
@@ -188,6 +194,10 @@ final class WiFiTransferServer: ObservableObject {
         } else if method == "POST" && path == "/delete" {
             readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
                 self.handleDeleteItems(bodyData: bodyData, connection: connection)
+            }
+        } else if method == "POST" && path == "/move" {
+            readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
+                self.handleMoveItems(bodyData: bodyData, connection: connection)
             }
         } else if method == "POST" && path == "/upload" {
             let albumParam = urlComponents?.queryItems?.first(where: { $0.name == "album" })?.value ?? ""
@@ -404,6 +414,49 @@ final class WiFiTransferServer: ObservableObject {
         }
 
         let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "deleted": deletedCount])) ?? Data("{\"ok\":true}".utf8)
+        sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+    }
+
+    private func handleMoveItems(bodyData: Data, connection: NWConnection) {
+        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+        let paths = (obj?["paths"] as? [String]) ?? []
+        let targetAlbum = (obj?["targetAlbum"] as? String) ?? ""
+
+        let fm = FileManager.default
+        let destDir: URL
+        if targetAlbum.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || targetAlbum == "__all__" {
+            destDir = dataDirectoryURL
+        } else {
+            let safeAlbum = sanitizeFilename(targetAlbum)
+            destDir = dataDirectoryURL.appendingPathComponent(safeAlbum, isDirectory: true)
+            try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        }
+
+        var movedCount = 0
+        for relPath in paths {
+            guard let sourceURL = resolveSafeMediaURL(relativePath: relPath) else { continue }
+            if sourceURL.deletingLastPathComponent().standardizedFileURL == destDir.standardizedFileURL {
+                continue
+            }
+            let destURL = uniqueFileURL(in: destDir, preferred: sourceURL.lastPathComponent, fm: fm)
+            do {
+                ThumbnailCache.shared.invalidate(url: sourceURL)
+                try fm.moveItem(at: sourceURL, to: destURL)
+                movedCount += 1
+            } catch {
+                continue
+            }
+        }
+
+        let targetLabel = targetAlbum.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Chưa phân loại" : targetAlbum
+        DispatchQueue.main.async {
+            DataManager.shared.reloadData()
+            if movedCount > 0 {
+                self.receivedLog.insert("📦 Đã chuyển \(movedCount) tệp → \(targetLabel)", at: 0)
+            }
+        }
+
+        let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "moved": movedCount])) ?? Data("{\"ok\":true}".utf8)
         sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
     }
 
@@ -794,6 +847,8 @@ final class WiFiTransferServer: ObservableObject {
                   <button class="secondary" onclick="loadItems()">Làm mới</button>
                   <button class="secondary" onclick="selectAll()">Chọn tất cả</button>
                   <button class="secondary" onclick="deselectAll()">Bỏ chọn</button>
+                  <select id="moveTargetSelect" style="min-width:150px;flex:0;padding:8px 10px;"></select>
+                  <button id="btnMoveSel" onclick="moveSelected()" disabled>Di chuyển (0)</button>
                   <button class="success" id="btnDownloadSel" onclick="downloadSelected()" disabled>Tải đã chọn (0)</button>
                   <button class="danger" id="btnDeleteSel" onclick="deleteSelected()" disabled>Xóa đã chọn (0)</button>
                 </div>
@@ -856,6 +911,20 @@ final class WiFiTransferServer: ObservableObject {
               });
 
               if (prevVal !== undefined) sel.value = prevVal;
+
+              const moveSel = document.getElementById('moveTargetSelect');
+              if (moveSel) {
+                const prevMove = moveSel.value;
+                moveSel.innerHTML = '<option value="">→ Chưa phân loại</option>';
+                (data.albums || []).forEach(name => {
+                  const opt = document.createElement('option');
+                  opt.value = name;
+                  opt.textContent = '→ ' + name;
+                  moveSel.appendChild(opt);
+                });
+                if (prevMove) moveSel.value = prevMove;
+              }
+
               await loadItems();
             }
 
@@ -938,12 +1007,28 @@ final class WiFiTransferServer: ObservableObject {
 
             function updateSelectionButtons() {
               const count = selectedPaths.size;
+              const btnMove = document.getElementById('btnMoveSel');
               const btnDl = document.getElementById('btnDownloadSel');
               const btnDel = document.getElementById('btnDeleteSel');
+              btnMove.textContent = `Di chuyển (${count})`;
               btnDl.textContent = `Tải đã chọn (${count})`;
               btnDel.textContent = `Xóa đã chọn (${count})`;
+              btnMove.disabled = count === 0;
               btnDl.disabled = count === 0;
               btnDel.disabled = count === 0;
+            }
+
+            async function moveSelected() {
+              const list = [...selectedPaths];
+              if (list.length === 0) return;
+              const targetAlbum = document.getElementById('moveTargetSelect').value;
+              await fetch('/move', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths: list, targetAlbum })
+              });
+              selectedPaths.clear();
+              await loadItems();
             }
 
             function downloadOne(encodedPath) {
