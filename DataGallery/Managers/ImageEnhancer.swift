@@ -509,18 +509,19 @@ final class ImageEnhancer {
         }
         let base64Str = jpegData.base64EncodedString()
 
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=\(trimmedKey)") else {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=\(trimmedKey)") else {
             throw NSError(domain: "GeminiAI", code: -3, userInfo: [NSLocalizedDescriptionKey: "URL không hợp lệ."])
         }
 
         let prompt = """
-        Analyze this image's lighting, sharpness, noise, and colors. Return ONLY a JSON object with optimal enhancement parameters in these exact ranges:
+        Analyze this image's lighting, sharpness, noise, skin/portrait quality, and colors. Return ONLY a JSON object with optimal enhancement parameters in these exact ranges:
         - "sharpness": number from 0.0 to 1.5
         - "denoise": number from 0.0 to 0.8
+        - "skinSmooth": number from 0.0 to 0.85 (use 0.35-0.7 if there is a human face/skin, 0.0 otherwise)
         - "brightness": number from -0.15 to 0.15
         - "contrast": number from 0.85 to 1.35
         - "saturation": number from 0.85 to 1.35
-        Example: {"sharpness": 0.7, "denoise": 0.25, "brightness": 0.03, "contrast": 1.12, "saturation": 1.08}
+        Example: {"sharpness": 0.7, "denoise": 0.25, "skinSmooth": 0.5, "brightness": 0.03, "contrast": 1.12, "saturation": 1.08}
         """
 
         let body: [String: Any] = [
@@ -561,6 +562,7 @@ final class ImageEnhancer {
         var result = ImageEditSettings()
         result.sharpness = clamp((parsed["sharpness"] as? Double) ?? 0.6, min: 0.0, max: 2.0)
         result.denoise = clamp((parsed["denoise"] as? Double) ?? 0.2, min: 0.0, max: 1.0)
+        result.skinSmooth = clamp((parsed["skinSmooth"] as? Double) ?? 0.0, min: 0.0, max: 1.0)
         result.brightness = clamp((parsed["brightness"] as? Double) ?? 0.0, min: -0.3, max: 0.3)
         result.contrast = clamp((parsed["contrast"] as? Double) ?? 1.08, min: 0.6, max: 1.6)
         result.saturation = clamp((parsed["saturation"] as? Double) ?? 1.05, min: 0.0, max: 1.8)
