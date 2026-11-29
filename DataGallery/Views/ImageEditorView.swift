@@ -188,6 +188,7 @@ struct ImageEditorView: View {
     @State private var isProcessing: Bool = false
     @State private var isCallingGemini: Bool = false
     @State private var showingSaveOptions: Bool = false
+    @State private var showingCropSheet: Bool = false
     @State private var errorMessage: String?
 
     // Chế độ chạm xóa mụn, nốt ruồi, vết dơ
@@ -301,6 +302,15 @@ struct ImageEditorView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             presetButton(
+                                title: "Cắt (Crop)",
+                                icon: "crop",
+                                active: settings.cropRectNormalized != nil
+                            ) {
+                                isSpotHealMode = false
+                                showingCropSheet = true
+                            }
+
+                            presetButton(
                                 title: "Xóa mụn/Dơ",
                                 icon: "bandage",
                                 active: isSpotHealMode
@@ -404,6 +414,16 @@ struct ImageEditorView: View {
             }
             .onChange(of: settings) { _ in
                 Task { await updatePreview() }
+            }
+            .fullScreenCover(isPresented: $showingCropSheet) {
+                if let originalImage {
+                    ImageCropView(
+                        image: originalImage,
+                        initialNormalizedRect: settings.cropRectNormalized
+                    ) { newCropRect in
+                        settings.cropRectNormalized = newCropRect
+                    }
+                }
             }
             .confirmationDialog("Lưu ảnh đã chỉnh sửa", isPresented: $showingSaveOptions, titleVisibility: .visible) {
                 Button("Lưu thành ảnh mới") {

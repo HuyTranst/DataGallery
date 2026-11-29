@@ -23,6 +23,7 @@ struct ImageEditSettings: Equatable {
     var autoEnhance: Bool = false
     var useCoreMLRealESRGAN: Bool = false
     var healingSpots: [HealingSpot] = []
+    var cropRectNormalized: CGRect? = nil
 }
 
 /// Bộ xử lý ảnh tốc độ cao bằng Core Image (Metal GPU) và CoreML Real-ESRGAN (Neural Engine) chạy 100% local trên iPhone
@@ -153,9 +154,14 @@ final class ImageEnhancer {
     func process(image: UIImage, settings: ImageEditSettings, maxPreviewDimension: CGFloat? = nil) async -> UIImage? {
         var baseImage = image
 
+        // Nếu có vùng crop và đang dùng RealESRGAN, crop ảnh gốc trước để AI chỉ tập trung nâng nét vùng cần giữ
+        if let normCrop = settings.cropRectNormalized {
+            baseImage = Self.cropUIImage(baseImage, normalizedRect: normCrop)
+        }
+
         if settings.useCoreMLRealESRGAN && isRealESRGANAvailable {
             let maxIn: CGFloat = (maxPreviewDimension != nil) ? 384 : 1024
-            if let aiUpscaled = try? await upscaleWithRealESRGAN(image: image, maxInputDimension: maxIn) {
+            if let aiUpscaled = try? await upscaleWithRealESRGAN(image: baseImage, maxInputDimension: maxIn) {
                 baseImage = aiUpscaled
             }
         }
@@ -165,6 +171,20 @@ final class ImageEnhancer {
 
             let orientation = Self.cgImagePropertyOrientation(from: baseImage.imageOrientation)
             ciImage = ciImage.oriented(orientation)
+
+            // Áp dụng crop cho luồng thường (không dùng RealESRGAN) nếu chưa crop ở bước trên
+            if !settings.useCoreMLRealESRGAN, let normCrop = settings.cropRectNormalized {
+                let ext = ciImage.extent
+                let cropX = ext.minX + normCrop.minX * ext.width
+                let cropW = normCrop.width * ext.width
+                let cropH = normCrop.height * ext.height
+                let cropY = ext.minY + (1.0 - normCrop.maxY) * ext.height
+                let targetRect = CGRect(x: cropX, y: cropY, width: cropW, height: cropH).intersection(ext)
+                if !targetRect.isNull && targetRect.width > 1 && targetRect.height > 1 {
+                    ciImage = ciImage.cropped(to: targetRect)
+                    ciImage = ciImage.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
+                }
+            }
 
             if let maxDim = maxPreviewDimension {
                 let extent = ciImage.extent
@@ -399,6 +419,23 @@ final class ImageEnhancer {
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: image.size))
         }
+    }
+
+    private static func cropUIImage(_ image: UIImage, normalizedRect: CGRect) -> UIImage {
+        let normalized = normalizedUpImage(image)
+        guard let cg = normalized.cgImage else { return image }
+        let w = CGFloat(cg.width)
+        let h = CGFloat(cg.height)
+        let rect = CGRect(
+            x: max(0, normalizedRect.minX * w),
+            y: max(0, normalizedRect.minY * h),
+            width: min(w, normalizedRect.width * w),
+            height: min(h, normalizedRect.height * h)
+        ).integral
+        guard rect.width > 1, rect.height > 1, let cropped = cg.cropping(to: rect) else {
+            return image
+        }
+        return UIImage(cgImage: cropped, scale: 1.0, orientation: .up)
     }
 
     private static func resizeIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
