@@ -408,7 +408,7 @@ struct ImageEditorView: View {
             .preferredColorScheme(.dark)
             .task {
                 if let loaded = UIImage(contentsOfFile: item.url.path) {
-                    originalImage = loaded
+                    originalImage = ImageEnhancer.normalizedUpImage(loaded)
                     await updatePreview()
                 }
             }

@@ -172,20 +172,6 @@ final class ImageEnhancer {
             let orientation = Self.cgImagePropertyOrientation(from: baseImage.imageOrientation)
             ciImage = ciImage.oriented(orientation)
 
-            // Áp dụng crop cho luồng thường (không dùng RealESRGAN) nếu chưa crop ở bước trên
-            if !settings.useCoreMLRealESRGAN, let normCrop = settings.cropRectNormalized {
-                let ext = ciImage.extent
-                let cropX = ext.minX + normCrop.minX * ext.width
-                let cropW = normCrop.width * ext.width
-                let cropH = normCrop.height * ext.height
-                let cropY = ext.minY + (1.0 - normCrop.maxY) * ext.height
-                let targetRect = CGRect(x: cropX, y: cropY, width: cropW, height: cropH).intersection(ext)
-                if !targetRect.isNull && targetRect.width > 1 && targetRect.height > 1 {
-                    ciImage = ciImage.cropped(to: targetRect)
-                    ciImage = ciImage.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
-                }
-            }
-
             if let maxDim = maxPreviewDimension {
                 let extent = ciImage.extent
                 let currentMax = max(extent.width, extent.height)
@@ -413,11 +399,17 @@ final class ImageEnhancer {
 
     // MARK: - Helpers cho CoreML PixelBuffer & Orientation
 
-    private static func normalizedUpImage(_ image: UIImage) -> UIImage {
-        if image.imageOrientation == .up { return image }
-        let renderer = UIGraphicsImageRenderer(size: image.size)
+    static func normalizedUpImage(_ image: UIImage) -> UIImage {
+        if image.imageOrientation == .up && image.scale == 1.0 { return image }
+        let pixelW = image.size.width * image.scale
+        let pixelH = image.size.height * image.scale
+        let targetSize = CGSize(width: pixelW, height: pixelH)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
         return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: image.size))
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
     }
 
@@ -426,14 +418,18 @@ final class ImageEnhancer {
         guard let cg = normalized.cgImage else { return image }
         let w = CGFloat(cg.width)
         let h = CGFloat(cg.height)
+        let minX = min(max(normalizedRect.minX, 0), 1)
+        let minY = min(max(normalizedRect.minY, 0), 1)
+        let maxX = min(max(normalizedRect.maxX, 0), 1)
+        let maxY = min(max(normalizedRect.maxY, 0), 1)
         let rect = CGRect(
-            x: max(0, normalizedRect.minX * w),
-            y: max(0, normalizedRect.minY * h),
-            width: min(w, normalizedRect.width * w),
-            height: min(h, normalizedRect.height * h)
-        ).integral
-        guard rect.width > 1, rect.height > 1, let cropped = cg.cropping(to: rect) else {
-            return image
+            x: minX * w,
+            y: minY * h,
+            width: max(1, (maxX - minX) * w),
+            height: max(1, (maxY - minY) * h)
+        ).integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        guard !rect.isNull, rect.width > 1, rect.height > 1, let cropped = cg.cropping(to: rect) else {
+            return normalized
         }
         return UIImage(cgImage: cropped, scale: 1.0, orientation: .up)
     }
