@@ -1,7 +1,13 @@
 import Foundation
 import Network
+import UIKit
+import ImageIO
+import AVFoundation
 
-/// HTTP Server nội bộ chạy qua Wi-Fi local (giống AirDroid) để nhận ảnh/video từ trình duyệt máy tính vào thẳng Album của ứng dụng
+/// HTTP Server nội bộ chạy qua Wi-Fi local (giống AirDroid):
+/// - Upload ảnh/video từ máy tính vào Album trên iPhone
+/// - Xem lưới thumbnail ảnh/video theo từng Album, tự động làm mới sau khi upload
+/// - Chọn nhiều, tải về máy tính, xem to và xóa ảnh/video từ trình duyệt web
 final class WiFiTransferServer: ObservableObject {
     @Published var isRunning: Bool = false
     @Published var serverURLString: String = ""
@@ -11,6 +17,18 @@ final class WiFiTransferServer: ObservableObject {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.huytranst.datagallery.wifiserver", qos: .userInitiated)
     private var activePort: UInt16 = 8080
+
+    private let imageExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tiff", "tif"
+    ]
+    private let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "avi", "mkv", "3gp"
+    ]
+
+    private var dataDirectoryURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("data", isDirectory: true)
+    }
 
     func start(port: UInt16 = 8080) {
         stop()
@@ -69,7 +87,7 @@ final class WiFiTransferServer: ObservableObject {
         }
     }
 
-    // MARK: - Xử lý HTTP Request & Streaming Upload
+    // MARK: - Xử lý HTTP Request & Streaming
 
     private func handleConnection(_ connection: NWConnection) {
         connection.start(queue: queue)
@@ -83,8 +101,7 @@ final class WiFiTransferServer: ObservableObject {
                 return
             }
 
-            if let error {
-                _ = error
+            if error != nil {
                 connection.cancel()
                 return
             }
@@ -158,6 +175,20 @@ final class WiFiTransferServer: ObservableObject {
                     self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
                 }
             }
+        } else if method == "GET" && path == "/items" {
+            let albumParam = urlComponents?.queryItems?.first(where: { $0.name == "album" })?.value ?? ""
+            handleListItems(albumParam: albumParam, connection: connection)
+        } else if method == "GET" && path == "/thumb" {
+            let relPath = urlComponents?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
+            handleServeThumbnail(relativePath: relPath, connection: connection)
+        } else if method == "GET" && path == "/file" {
+            let relPath = urlComponents?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
+            let isDownload = urlComponents?.queryItems?.first(where: { $0.name == "download" })?.value == "1"
+            handleServeFile(relativePath: relPath, asAttachment: isDownload, connection: connection)
+        } else if method == "POST" && path == "/delete" {
+            readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
+                self.handleDeleteItems(bodyData: bodyData, connection: connection)
+            }
         } else if method == "POST" && path == "/upload" {
             let albumParam = urlComponents?.queryItems?.first(where: { $0.name == "album" })?.value ?? ""
             let encodedName = headers["x-file-name"] ?? "upload_\(Int(Date().timeIntervalSince1970)).jpg"
@@ -173,6 +204,211 @@ final class WiFiTransferServer: ObservableObject {
             sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
         }
     }
+
+    // MARK: - Danh sách ảnh/video, Thumbnail, Download & Xóa
+
+    private func handleListItems(albumParam: String, connection: NWConnection) {
+        let baseDataURL = dataDirectoryURL
+        let fm = FileManager.default
+        var targetFiles: [(url: URL, relPath: String, type: String, size: Int64, date: Date)] = []
+
+        func scanDir(_ dir: URL, prefix: String) {
+            guard let contents = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+
+            for url in contents {
+                let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey])
+                guard vals?.isRegularFile == true else { continue }
+                let ext = url.pathExtension.lowercased()
+                let type: String
+                if imageExtensions.contains(ext) {
+                    type = "image"
+                } else if videoExtensions.contains(ext) {
+                    type = "video"
+                } else {
+                    continue
+                }
+                let size = Int64(vals?.fileSize ?? 0)
+                let date = vals?.creationDate ?? vals?.contentModificationDate ?? Date.distantPast
+                let rel = prefix.isEmpty ? url.lastPathComponent : "\(prefix)/\(url.lastPathComponent)"
+                targetFiles.append((url, rel, type, size, date))
+            }
+        }
+
+        if albumParam == "__all__" {
+            scanDir(baseDataURL, prefix: "")
+            if let subdirs = try? fm.contentsOfDirectory(at: baseDataURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                for dir in subdirs {
+                    let isDir = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    let name = dir.lastPathComponent
+                    if isDir && name.lowercased() != "music" && name.lowercased() != "voices" {
+                        scanDir(dir, prefix: name)
+                    }
+                }
+            }
+        } else if albumParam.isEmpty {
+            scanDir(baseDataURL, prefix: "")
+        } else {
+            let safeAlbum = sanitizeFilename(albumParam)
+            let albumDir = baseDataURL.appendingPathComponent(safeAlbum, isDirectory: true)
+            scanDir(albumDir, prefix: safeAlbum)
+        }
+
+        targetFiles.sort { $0.date > $1.date }
+
+        let isoFormatter = ISO8601DateFormatter()
+        let itemsJSON: [[String: Any]] = targetFiles.map { entry in
+            [
+                "path": entry.relPath,
+                "name": entry.url.lastPathComponent,
+                "type": entry.type,
+                "size": entry.size,
+                "date": isoFormatter.string(from: entry.date)
+            ]
+        }
+
+        let payload = (try? JSONSerialization.data(withJSONObject: ["items": itemsJSON])) ?? Data("{\"items\":[]}".utf8)
+        sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: payload)
+    }
+
+    private func resolveSafeMediaURL(relativePath: String) -> URL? {
+        let cleaned = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !cleaned.isEmpty, !cleaned.contains("..") else { return nil }
+        let candidate = dataDirectoryURL.appendingPathComponent(cleaned).standardizedFileURL
+        let baseStd = dataDirectoryURL.standardizedFileURL
+        guard candidate.path.hasPrefix(baseStd.path) else { return nil }
+        guard FileManager.default.fileExists(atPath: candidate.path) else { return nil }
+        return candidate
+    }
+
+    private func handleServeThumbnail(relativePath: String, connection: NWConnection) {
+        guard let fileURL = resolveSafeMediaURL(relativePath: relativePath) else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+            return
+        }
+
+        let ext = fileURL.pathExtension.lowercased()
+        var jpegData: Data?
+
+        if imageExtensions.contains(ext) {
+            if let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 280
+                ]
+                if let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    jpegData = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
+                }
+            }
+        } else if videoExtensions.contains(ext) {
+            let asset = AVURLAsset(url: fileURL)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 280, height: 280)
+            let time = CMTime(seconds: 0.1, preferredTimescale: 600)
+            if let cgImg = try? generator.copyCGImage(at: time, actualTime: nil) {
+                jpegData = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
+            }
+        }
+
+        if let jpegData {
+            sendResponse(
+                connection: connection,
+                status: "200 OK",
+                contentType: "image/jpeg",
+                extraHeaders: "Cache-Control: public, max-age=3600\r\n",
+                body: jpegData
+            )
+        } else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("No Thumb".utf8))
+        }
+    }
+
+    private func handleServeFile(relativePath: String, asAttachment: Bool, connection: NWConnection) {
+        guard let fileURL = resolveSafeMediaURL(relativePath: relativePath),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+              let handle = try? FileHandle(forReadingFrom: fileURL) else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+            return
+        }
+
+        let mimeType = mimeTypeForExtension(fileURL.pathExtension.lowercased())
+        let filename = fileURL.lastPathComponent
+        let disposition = asAttachment ? "Content-Disposition: attachment; filename=\"\(filename)\"\r\n" : ""
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: \(mimeType)\r\nContent-Length: \(fileSize)\r\n\(disposition)Connection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] err in
+            if err != nil {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            self?.streamNextFileChunk(connection: connection, handle: handle)
+        })
+    }
+
+    private func streamNextFileChunk(connection: NWConnection, handle: FileHandle) {
+        let chunkSize = 256 * 1024 // 256 KB
+        let chunk = (try? handle.read(upToCount: chunkSize)) ?? Data()
+        if chunk.isEmpty {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        connection.send(content: chunk, completion: .contentProcessed { [weak self] err in
+            if err != nil {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            self?.streamNextFileChunk(connection: connection, handle: handle)
+        })
+    }
+
+    private func handleDeleteItems(bodyData: Data, connection: NWConnection) {
+        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+        let paths = (obj?["paths"] as? [String]) ?? []
+        var deletedCount = 0
+
+        for relPath in paths {
+            if let fileURL = resolveSafeMediaURL(relativePath: relPath) {
+                ThumbnailCache.shared.invalidate(url: fileURL)
+                if (try? FileManager.default.removeItem(at: fileURL)) != nil {
+                    deletedCount += 1
+                }
+            }
+        }
+
+        DispatchQueue.main.async {
+            DataManager.shared.reloadData()
+            if deletedCount > 0 {
+                self.receivedLog.insert("🗑 Đã xóa \(deletedCount) tệp từ Web", at: 0)
+            }
+        }
+
+        let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "deleted": deletedCount])) ?? Data("{\"ok\":true}".utf8)
+        sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+    }
+
+    private func mimeTypeForExtension(_ ext: String) -> String {
+        switch ext {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "heic", "heif": return "image/heic"
+        case "mp4", "m4v": return "video/mp4"
+        case "mov": return "video/quicktime"
+        default: return "application/octet-stream"
+        }
+    }
+
+    // MARK: - Xử lý Upload Streaming
 
     private func readFullSmallBody(
         connection: NWConnection,
@@ -207,10 +443,9 @@ final class WiFiTransferServer: ObservableObject {
         initialBody: Data
     ) {
         let fm = FileManager.default
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dataDir = docs.appendingPathComponent("data", isDirectory: true)
+        let dataDir = dataDirectoryURL
         let targetDir: URL
-        if albumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if albumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || albumName == "__all__" {
             targetDir = dataDir
         } else {
             let safeAlbum = sanitizeFilename(albumName)
@@ -266,8 +501,7 @@ final class WiFiTransferServer: ObservableObject {
                 return
             }
 
-            if let error {
-                _ = error
+            if error != nil {
                 try? handle.close()
                 try? FileManager.default.removeItem(at: destURL)
                 connection.cancel()
@@ -300,7 +534,7 @@ final class WiFiTransferServer: ObservableObject {
     private func finishUpload(handle: FileHandle, destURL: URL, albumName: String, connection: NWConnection) {
         try? handle.close()
         let savedName = destURL.lastPathComponent
-        let targetLabel = albumName.isEmpty ? "Chưa phân loại" : albumName
+        let targetLabel = (albumName.isEmpty || albumName == "__all__") ? "Chưa phân loại" : albumName
 
         DispatchQueue.main.async {
             DataManager.shared.reloadData()
@@ -314,8 +548,14 @@ final class WiFiTransferServer: ObservableObject {
         sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
     }
 
-    private func sendResponse(connection: NWConnection, status: String, contentType: String, body: Data) {
-        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+    private func sendResponse(
+        connection: NWConnection,
+        status: String,
+        contentType: String,
+        extraHeaders: String = "",
+        body: Data
+    ) {
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\n\(extraHeaders)Connection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
         var fullData = Data(header.utf8)
         fullData.append(body)
         connection.send(content: fullData, completion: .contentProcessed { _ in
@@ -374,7 +614,7 @@ final class WiFiTransferServer: ObservableObject {
         return address
     }
 
-    // MARK: - Giao diện Web AirDroid-style
+    // MARK: - Giao diện Web AirDroid-style đầy đủ Thumbnail, Chọn nhiều, Tải về, Xóa
 
     private static func webInterfaceHTML() -> String {
         """
@@ -383,69 +623,294 @@ final class WiFiTransferServer: ObservableObject {
         <head>
           <meta charset="UTF-8" />
           <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <title>Wi-Fi Transfer - Chép Ảnh & Video</title>
+          <title>Wi-Fi Transfer - Quản lý Album</title>
           <style>
             * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-            body { margin: 0; background: #0f172a; color: #f8fafc; min-height: 100vh; display: flex; justify-content: center; padding: 24px; }
-            .card { width: 100%; max-width: 640px; background: #1e293b; border-radius: 18px; padding: 24px; box-shadow: 0 20px 45px rgba(0,0,0,0.4); }
-            h1 { margin: 0 0 6px; font-size: 22px; }
-            p.sub { margin: 0 0 20px; color: #94a3b8; font-size: 14px; }
+            body { margin: 0; background: #0f172a; color: #f8fafc; min-height: 100vh; padding: 20px; }
+            .container { max-width: 1080px; margin: 0 auto; }
+            .card { background: #1e293b; border-radius: 16px; padding: 20px; box-shadow: 0 14px 35px rgba(0,0,0,0.35); margin-bottom: 18px; }
+            h1 { margin: 0 0 4px; font-size: 22px; }
+            p.sub { margin: 0 0 16px; color: #94a3b8; font-size: 13px; }
             label { display: block; font-size: 13px; color: #cbd5e1; margin-bottom: 6px; font-weight: 600; }
-            .row { display: flex; gap: 8px; margin-bottom: 18px; }
-            select, input[type=text] { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 14px; }
-            button { padding: 10px 16px; border: none; border-radius: 10px; background: #3b82f6; color: #fff; font-weight: 600; cursor: pointer; font-size: 14px; }
-            button:hover { background: #2563eb; }
-            .dropzone { border: 2px dashed #475569; border-radius: 14px; padding: 40px 20px; text-align: center; cursor: pointer; background: #0f172a; transition: 0.2s; }
+            .row { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+            select, input[type=text] { flex: 1; min-width: 200px; padding: 10px 12px; border-radius: 10px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 14px; }
+            button { padding: 9px 14px; border: none; border-radius: 10px; background: #3b82f6; color: #fff; font-weight: 600; cursor: pointer; font-size: 13px; transition: 0.15s; }
+            button:hover { opacity: 0.9; }
+            button:disabled { opacity: 0.45; cursor: not-allowed; }
+            button.secondary { background: #334155; }
+            button.danger { background: #ef4444; }
+            button.success { background: #10b981; }
+            .dropzone { border: 2px dashed #475569; border-radius: 14px; padding: 28px 16px; text-align: center; cursor: pointer; background: #0f172a; transition: 0.2s; }
             .dropzone.drag { border-color: #3b82f6; background: #172554; }
-            .progress-wrap { margin-top: 18px; display: none; }
+            .progress-wrap { margin-top: 14px; display: none; }
             progress { width: 100%; height: 10px; border-radius: 8px; }
-            .status { margin-top: 8px; font-size: 13px; color: #38bdf8; }
-            .log { margin-top: 16px; max-height: 200px; overflow-y: auto; font-size: 13px; color: #86efac; line-height: 1.6; }
+            .status { margin-top: 6px; font-size: 13px; color: #38bdf8; }
+            .toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+            .toolbar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+            .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 12px; }
+            .item-card { position: relative; background: #0f172a; border-radius: 12px; overflow: hidden; border: 2px solid transparent; transition: 0.15s; }
+            .item-card.selected { border-color: #3b82f6; }
+            .thumb-wrap { position: relative; width: 100%; aspect-ratio: 1 / 1; background: #020617; cursor: pointer; overflow: hidden; }
+            .thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+            .check-box { position: absolute; top: 8px; left: 8px; width: 22px; height: 22px; accent-color: #3b82f6; cursor: pointer; z-index: 2; }
+            .video-badge { position: absolute; bottom: 8px; right: 8px; background: rgba(0,0,0,0.72); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
+            .item-meta { padding: 8px 10px; }
+            .item-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #e2e8f0; }
+            .item-sub { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+            .item-btns { display: flex; gap: 6px; margin-top: 8px; }
+            .item-btns button { flex: 1; padding: 5px 6px; font-size: 11px; border-radius: 7px; }
+            .empty { text-align: center; padding: 40px 16px; color: #64748b; font-size: 14px; }
+            .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.92); z-index: 99; align-items: center; justify-content: center; flex-direction: column; padding: 20px; }
+            .modal.open { display: flex; }
+            .modal-content { max-width: 92vw; max-height: 82vh; border-radius: 10px; }
+            .modal-close { position: fixed; top: 16px; right: 20px; font-size: 15px; padding: 8px 14px; }
           </style>
         </head>
         <body>
-          <div class="card">
-            <h1>Wi-Fi Transfer</h1>
-            <p class="sub">Chuyển ảnh và video trực tiếp từ máy tính vào Album trên iPhone qua mạng nội bộ.</p>
+          <div class="container">
+            <div class="card">
+              <h1>Wi-Fi Transfer & Quản lý Album</h1>
+              <p class="sub">Chọn Album để xem ảnh/video bên dưới hoặc kéo thả tệp từ máy tính để tải lên.</p>
 
-            <label for="albumSelect">Chọn Album đích:</label>
-            <div class="row">
-              <select id="albumSelect"></select>
+              <div class="row">
+                <div style="flex:1;min-width:220px;">
+                  <label for="albumSelect">Album đang xem / nhận tệp:</label>
+                  <select id="albumSelect" onchange="onAlbumChanged()"></select>
+                </div>
+                <div style="flex:1;min-width:220px;">
+                  <label>Tạo Album mới:</label>
+                  <div style="display:flex;gap:8px;">
+                    <input id="newAlbumName" type="text" placeholder="Nhập tên album mới..." />
+                    <button onclick="createAlbum()">Tạo</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="dropzone" id="dropzone" onclick="document.getElementById('fileInput').click()">
+                <strong>Kéo thả ảnh / video vào đây để tải lên Album đang chọn</strong><br />
+                <span style="color:#94a3b8;font-size:13px;">hoặc bấm để chọn nhiều tệp từ máy tính</span>
+                <input id="fileInput" type="file" multiple accept="image/*,video/*" style="display:none" />
+              </div>
+
+              <div class="progress-wrap" id="progressWrap">
+                <progress id="progressBar" value="0" max="100"></progress>
+                <div class="status" id="statusText">Đang chuẩn bị...</div>
+              </div>
             </div>
 
-            <label>Hoặc tạo Album mới:</label>
-            <div class="row">
-              <input id="newAlbumName" type="text" placeholder="Nhập tên album mới..." />
-              <button onclick="createAlbum()">Tạo Album</button>
-            </div>
+            <div class="card">
+              <div class="toolbar">
+                <div>
+                  <strong id="albumTitle">Danh sách trong Album</strong>
+                  <span id="itemCount" style="color:#94a3b8;font-size:13px;margin-left:8px;">(0 mục)</span>
+                </div>
+                <div class="toolbar-actions">
+                  <button class="secondary" onclick="loadItems()">Làm mới</button>
+                  <button class="secondary" onclick="selectAll()">Chọn tất cả</button>
+                  <button class="secondary" onclick="deselectAll()">Bỏ chọn</button>
+                  <button class="success" id="btnDownloadSel" onclick="downloadSelected()" disabled>Tải đã chọn (0)</button>
+                  <button class="danger" id="btnDeleteSel" onclick="deleteSelected()" disabled>Xóa đã chọn (0)</button>
+                </div>
+              </div>
 
-            <div class="dropzone" id="dropzone" onclick="document.getElementById('fileInput').click()">
-              <strong>Kéo thả ảnh / video vào đây</strong><br />
-              <span style="color:#94a3b8;font-size:13px;">hoặc bấm để chọn nhiều tệp từ máy tính</span>
-              <input id="fileInput" type="file" multiple accept="image/*,video/*" style="display:none" />
+              <div id="gridContainer" class="grid"></div>
+              <div id="emptyBox" class="empty" style="display:none;">Chưa có ảnh hoặc video nào trong mục này.</div>
             </div>
+          </div>
 
-            <div class="progress-wrap" id="progressWrap">
-              <progress id="progressBar" value="0" max="100"></progress>
-              <div class="status" id="statusText">Đang chuẩn bị...</div>
-            </div>
-
-            <div class="log" id="logBox"></div>
+          <div id="previewModal" class="modal" onclick="closePreview(event)">
+            <button class="secondary modal-close" onclick="forceClosePreview()">Đóng ✕</button>
+            <div id="modalBody"></div>
           </div>
 
           <script>
+            let currentItems = [];
+            let selectedPaths = new Set();
+
+            function formatSize(bytes) {
+              if (!bytes) return '0 B';
+              const k = 1024;
+              const sizes = ['B', 'KB', 'MB', 'GB'];
+              const i = Math.floor(Math.log(bytes) / Math.log(k));
+              return (bytes / Math.pow(k, i)).toFixed(i > 1 ? 1 : 0) + ' ' + sizes[i];
+            }
+
             async function loadAlbums(selectName) {
               const res = await fetch('/albums');
               const data = await res.json();
               const sel = document.getElementById('albumSelect');
-              sel.innerHTML = '<option value="">Chưa phân loại (Thư mục gốc data)</option>';
+              const prevVal = selectName !== undefined ? selectName : sel.value;
+              sel.innerHTML = '';
+
+              const optUncat = document.createElement('option');
+              optUncat.value = '';
+              optUncat.textContent = 'Chưa phân loại (Thư mục gốc data)';
+              sel.appendChild(optUncat);
+
+              const optAll = document.createElement('option');
+              optAll.value = '__all__';
+              optAll.textContent = 'Tất cả ảnh & video trong data';
+              sel.appendChild(optAll);
+
               (data.albums || []).forEach(name => {
                 const opt = document.createElement('option');
                 opt.value = name;
                 opt.textContent = name;
-                if (selectName && selectName === name) opt.selected = true;
                 sel.appendChild(opt);
               });
+
+              if (prevVal !== undefined) sel.value = prevVal;
+              await loadItems();
+            }
+
+            async function onAlbumChanged() {
+              selectedPaths.clear();
+              await loadItems();
+            }
+
+            async function loadItems() {
+              const album = document.getElementById('albumSelect').value;
+              const res = await fetch('/items?album=' + encodeURIComponent(album));
+              const data = await res.json();
+              currentItems = data.items || [];
+              selectedPaths = new Set([...selectedPaths].filter(p => currentItems.some(it => it.path === p)));
+              renderGrid();
+            }
+
+            function renderGrid() {
+              const grid = document.getElementById('gridContainer');
+              const empty = document.getElementById('emptyBox');
+              const countEl = document.getElementById('itemCount');
+              countEl.textContent = `(${currentItems.length} mục)`;
+
+              grid.innerHTML = '';
+              if (currentItems.length === 0) {
+                empty.style.display = 'block';
+                updateSelectionButtons();
+                return;
+              }
+              empty.style.display = 'none';
+
+              currentItems.forEach(item => {
+                const isSelected = selectedPaths.has(item.path);
+                const card = document.createElement('div');
+                card.className = 'item-card' + (isSelected ? ' selected' : '');
+
+                const thumbUrl = '/thumb?path=' + encodeURIComponent(item.path);
+                const safePathAttr = encodeURIComponent(item.path);
+
+                card.innerHTML = `
+                  <div class="thumb-wrap" onclick="openPreview('${safePathAttr}', '${item.type}')">
+                    <input type="checkbox" class="check-box" ${isSelected ? 'checked' : ''} onclick="event.stopPropagation(); toggleSelect('${safePathAttr}')" />
+                    <img src="${thumbUrl}" loading="lazy" alt="" />
+                    ${item.type === 'video' ? '<span class="video-badge">VIDEO</span>' : ''}
+                  </div>
+                  <div class="item-meta">
+                    <div class="item-name" title="${item.name}">${item.name}</div>
+                    <div class="item-sub">${formatSize(item.size)}</div>
+                    <div class="item-btns">
+                      <button class="secondary" onclick="downloadOne('${safePathAttr}')">Tải về</button>
+                      <button class="danger" onclick="deleteOne('${safePathAttr}', '${item.name.replace(/'/g, "\\'")}')">Xóa</button>
+                    </div>
+                  </div>
+                `;
+                grid.appendChild(card);
+              });
+
+              updateSelectionButtons();
+            }
+
+            function toggleSelect(encodedPath) {
+              const path = decodeURIComponent(encodedPath);
+              if (selectedPaths.has(path)) {
+                selectedPaths.delete(path);
+              } else {
+                selectedPaths.add(path);
+              }
+              renderGrid();
+            }
+
+            function selectAll() {
+              currentItems.forEach(it => selectedPaths.add(it.path));
+              renderGrid();
+            }
+
+            function deselectAll() {
+              selectedPaths.clear();
+              renderGrid();
+            }
+
+            function updateSelectionButtons() {
+              const count = selectedPaths.size;
+              const btnDl = document.getElementById('btnDownloadSel');
+              const btnDel = document.getElementById('btnDeleteSel');
+              btnDl.textContent = `Tải đã chọn (${count})`;
+              btnDel.textContent = `Xóa đã chọn (${count})`;
+              btnDl.disabled = count === 0;
+              btnDel.disabled = count === 0;
+            }
+
+            function downloadOne(encodedPath) {
+              const a = document.createElement('a');
+              a.href = '/file?download=1&path=' + encodedPath;
+              a.download = '';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            }
+
+            async function downloadSelected() {
+              const list = [...selectedPaths];
+              for (let i = 0; i < list.length; i++) {
+                downloadOne(encodeURIComponent(list[i]));
+                await new Promise(r => setTimeout(r, 350));
+              }
+            }
+
+            async function deleteOne(encodedPath, name) {
+              if (!confirm(`Bạn có chắc muốn xóa "${name}" khỏi iPhone?`)) return;
+              const path = decodeURIComponent(encodedPath);
+              await fetch('/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths: [path] })
+              });
+              selectedPaths.delete(path);
+              await loadItems();
+            }
+
+            async function deleteSelected() {
+              const list = [...selectedPaths];
+              if (list.length === 0) return;
+              if (!confirm(`Bạn có chắc muốn xóa ${list.length} tệp đã chọn khỏi iPhone?`)) return;
+              await fetch('/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths: list })
+              });
+              selectedPaths.clear();
+              await loadItems();
+            }
+
+            function openPreview(encodedPath, type) {
+              const modal = document.getElementById('previewModal');
+              const body = document.getElementById('modalBody');
+              const url = '/file?path=' + encodedPath;
+              if (type === 'video') {
+                body.innerHTML = `<video class="modal-content" src="${url}" controls autoplay></video>`;
+              } else {
+                body.innerHTML = `<img class="modal-content" src="${url}" />`;
+              }
+              modal.classList.add('open');
+            }
+
+            function closePreview(e) {
+              if (e.target.id === 'previewModal') forceClosePreview();
+            }
+
+            function forceClosePreview() {
+              document.getElementById('modalBody').innerHTML = '';
+              document.getElementById('previewModal').classList.remove('open');
             }
 
             async function createAlbum() {
@@ -467,31 +932,24 @@ final class WiFiTransferServer: ObservableObject {
               const wrap = document.getElementById('progressWrap');
               const bar = document.getElementById('progressBar');
               const status = document.getElementById('statusText');
-              const logBox = document.getElementById('logBox');
 
               wrap.style.display = 'block';
               for (let i = 0; i < files.length; i++) {
                 const file = files[i];
                 status.textContent = `Đang gửi (${i + 1}/${files.length}): ${file.name}...`;
-                bar.value = Math.round(((i) / files.length) * 100);
+                bar.value = Math.round((i / files.length) * 100);
                 try {
-                  const res = await fetch('/upload?album=' + encodeURIComponent(album), {
+                  await fetch('/upload?album=' + encodeURIComponent(album), {
                     method: 'POST',
                     headers: { 'X-File-Name': encodeURIComponent(file.name) },
                     body: file
                   });
-                  const json = await res.json();
-                  if (json.ok) {
-                    logBox.innerHTML = `<div>✓ Đã chép: <b>${json.file}</b></div>` + logBox.innerHTML;
-                  } else {
-                    logBox.innerHTML = `<div style="color:#fca5a5">✗ Lỗi: ${file.name}</div>` + logBox.innerHTML;
-                  }
-                } catch (e) {
-                  logBox.innerHTML = `<div style="color:#fca5a5">✗ Mất kết nối khi gửi ${file.name}</div>` + logBox.innerHTML;
-                }
+                } catch (e) {}
                 bar.value = Math.round(((i + 1) / files.length) * 100);
               }
-              status.textContent = `Hoàn tất ${files.length} tệp!`;
+              status.textContent = `Hoàn tất ${files.length} tệp! Đang tải lại danh sách...`;
+              await loadItems();
+              status.textContent = `Đã cập nhật danh sách (${currentItems.length} mục).`;
             }
 
             const dz = document.getElementById('dropzone');
