@@ -275,6 +275,26 @@ struct VideoPlayerView: View {
                             .shadow(color: .black.opacity(0.45), radius: 8)
                     }
 
+                    // Nút Extract (Lưu Picture) hiện ngay dưới nút Play/Pause tròn khi video đang dừng
+                    if !isPlaying {
+                        Button {
+                            captureAndSaveCurrentFrame()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "camera.fill")
+                                Text("Extract (Lưu Picture)")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Color.yellow)
+                            .clipShape(Capsule())
+                            .shadow(color: .black.opacity(0.45), radius: 6)
+                        }
+                        .padding(.top, 12)
+                    }
+
                     Spacer()
 
                     if let banner = savedPictureBannerText {
@@ -553,24 +573,6 @@ struct VideoPlayerView: View {
                         .padding(.vertical, 6)
                         .background(videoVoiceEnabled && voiceHasSource ? Color.white : Color.white.opacity(0.18))
                         .clipShape(Capsule())
-                    }
-
-                    // Nút Lưu Picture (chỉ hiện khi video đang dừng)
-                    if !isPlaying {
-                        Button {
-                            captureAndSaveCurrentFrame()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "camera.fill")
-                                Text("Lưu Picture")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color.yellow)
-                            .clipShape(Capsule())
-                        }
                     }
 
                     // Mở/đóng bảng 2 thanh trượt âm lượng (loa)

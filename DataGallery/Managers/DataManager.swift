@@ -390,6 +390,60 @@ final class DataManager: ObservableObject {
         return convertedCount
     }
 
+    /// Quét toàn bộ thư mục gốc `data/` và tất cả các Album để chuyển mọi file `.png` sang `.jpg` và xóa file `.png` gốc
+    func convertAllPNGToJPGInAllAlbums() async -> Int {
+        let rootURL = dataDirectoryURL
+        let totalConverted = await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            var dirsToScan: [URL] = [rootURL]
+
+            if let contents = try? fm.contentsOfDirectory(
+                at: rootURL,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for url in contents {
+                    let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    let lower = url.lastPathComponent.lowercased()
+                    if isDir && lower != "music" && lower != "voices" && lower != "ipa" {
+                        dirsToScan.append(url)
+                    }
+                }
+            }
+
+            var count = 0
+            for dirURL in dirsToScan {
+                guard let files = try? fm.contentsOfDirectory(
+                    at: dirURL,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                ) else {
+                    continue
+                }
+                for pngURL in files where pngURL.pathExtension.lowercased() == "png" {
+                    guard let image = UIImage(contentsOfFile: pngURL.path),
+                          let jpgData = image.jpegData(compressionQuality: 0.95) else {
+                        continue
+                    }
+                    let baseName = (pngURL.lastPathComponent as NSString).deletingPathExtension
+                    let jpgURL = self.uniqueFileURLSync(in: dirURL, preferredFilename: "\(baseName).jpg", fm: fm)
+                    do {
+                        try jpgData.write(to: jpgURL, options: .atomic)
+                        try fm.removeItem(at: pngURL)
+                        ThumbnailCache.shared.invalidate(url: pngURL)
+                        count += 1
+                    } catch {
+                        continue
+                    }
+                }
+            }
+            return count
+        }.value
+
+        reloadData()
+        return totalConverted
+    }
+
     /// Lọc danh sách item theo album (nil = Tất cả)
     func items(for album: AlbumItem?) -> [MediaItem] {
         guard let album = album else {

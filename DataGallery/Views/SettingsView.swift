@@ -25,6 +25,9 @@ struct SettingsView: View {
     @State private var showingVoiceFilePicker = false
     @State private var showingDuplicateFinder = false
     @State private var showingWiFiTransfer = false
+    @State private var showingConvertAllPNGConfirm = false
+    @State private var isConvertingAllPNG = false
+    @State private var convertAllPNGResultMessage: String?
     @State private var newVoiceTitle: String = ""
     @State private var newVoiceText: String = ""
     @State private var isGeneratingVoice: Bool = false
@@ -347,6 +350,19 @@ struct SettingsView: View {
                     } label: {
                         Label("Quét & Xóa file trùng lặp trong data", systemImage: "doc.on.doc")
                     }
+
+                    Button {
+                        showingConvertAllPNGConfirm = true
+                    } label: {
+                        HStack {
+                            Label("Quét toàn bộ Album & Chuyển PNG → JPG", systemImage: "photo.on.rectangle.angled")
+                            if isConvertingAllPNG {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(isConvertingAllPNG)
                 } header: {
                     Text("Kết nối & Quản lý dung lượng")
                 } footer: {
@@ -462,6 +478,33 @@ struct SettingsView: View {
             .sheet(isPresented: $showingWiFiTransfer) {
                 WiFiTransferView()
                     .environmentObject(dataManager)
+            }
+            .confirmationDialog(
+                "Chuyển toàn bộ PNG sang JPG?",
+                isPresented: $showingConvertAllPNGConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Quét & Chuyển tất cả sang JPG (Xóa PNG gốc)", role: .destructive) {
+                    isConvertingAllPNG = true
+                    Task {
+                        let count = await dataManager.convertAllPNGToJPGInAllAlbums()
+                        isConvertingAllPNG = false
+                        convertAllPNGResultMessage = count > 0
+                            ? "Đã chuyển thành công \(count) ảnh PNG sang JPG trên toàn bộ các Album và xóa file PNG gốc."
+                            : "Không tìm thấy file PNG nào trong toàn bộ dữ liệu."
+                    }
+                }
+                Button("Hủy", role: .cancel) {}
+            } message: {
+                Text("Hệ thống sẽ quét toàn bộ các Album trong data, chuyển mọi ảnh .png sang .jpg và xóa file .png gốc để tiết kiệm dung lượng.")
+            }
+            .alert("Chuyển đổi hoàn tất", isPresented: Binding(
+                get: { convertAllPNGResultMessage != nil },
+                set: { if !$0 { convertAllPNGResultMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { convertAllPNGResultMessage = nil }
+            } message: {
+                Text(convertAllPNGResultMessage ?? "")
             }
             .onAppear {
                 dataManager.reloadData()
