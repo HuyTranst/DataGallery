@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Photos
 import PhotosUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// Nhóm các tệp ảnh/video trùng lặp hoàn toàn (cùng kích thước và mã băm SHA-256)
@@ -347,6 +348,46 @@ final class DataManager: ObservableObject {
             }
             return resultZipURL
         }.value
+    }
+
+    // MARK: - Chuyển toàn bộ ảnh PNG sang JPG trong Album và xóa file PNG gốc
+
+    func convertAllPNGToJPG(in album: AlbumItem) async -> Int {
+        let albumURL = album.url
+        let convertedCount = await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            guard let contents = try? fm.contentsOfDirectory(
+                at: albumURL,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return 0
+            }
+
+            var count = 0
+            for pngURL in contents where pngURL.pathExtension.lowercased() == "png" {
+                guard let image = UIImage(contentsOfFile: pngURL.path),
+                      let jpgData = image.jpegData(compressionQuality: 0.95) else {
+                    continue
+                }
+
+                let baseName = (pngURL.lastPathComponent as NSString).deletingPathExtension
+                let jpgURL = self.uniqueFileURLSync(in: albumURL, preferredFilename: "\(baseName).jpg", fm: fm)
+
+                do {
+                    try jpgData.write(to: jpgURL, options: .atomic)
+                    try fm.removeItem(at: pngURL)
+                    ThumbnailCache.shared.invalidate(url: pngURL)
+                    count += 1
+                } catch {
+                    continue
+                }
+            }
+            return count
+        }.value
+
+        reloadData()
+        return convertedCount
     }
 
     /// Lọc danh sách item theo album (nil = Tất cả)

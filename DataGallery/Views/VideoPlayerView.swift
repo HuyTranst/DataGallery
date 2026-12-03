@@ -192,6 +192,7 @@ struct VideoPlayerView: View {
     @State private var showVolumeMixer: Bool = false
     @State private var sessionVideoVolume: Double = 1.0
     @State private var didManuallyAdjustVideoVolume: Bool = false
+    @State private var savedPictureBannerText: String?
 
     @State private var player: AVPlayer?
     @State private var audioPlayer: AVPlayer?
@@ -275,6 +276,18 @@ struct VideoPlayerView: View {
                     }
 
                     Spacer()
+
+                    if let banner = savedPictureBannerText {
+                        Text(banner)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.green.opacity(0.85))
+                            .clipShape(Capsule())
+                            .padding(.bottom, 6)
+                            .transition(.opacity)
+                    }
 
                     // Bảng 2 thanh trượt âm lượng (âm thanh gốc video & giọng nói AI / nhạc phát kèm)
                     if showVolumeMixer {
@@ -540,6 +553,24 @@ struct VideoPlayerView: View {
                         .padding(.vertical, 6)
                         .background(videoVoiceEnabled && voiceHasSource ? Color.white : Color.white.opacity(0.18))
                         .clipShape(Capsule())
+                    }
+
+                    // Nút Lưu Picture (chỉ hiện khi video đang dừng)
+                    if !isPlaying {
+                        Button {
+                            captureAndSaveCurrentFrame()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "camera.fill")
+                                Text("Lưu Picture")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.yellow)
+                            .clipShape(Capsule())
+                        }
                     }
 
                     // Mở/đóng bảng 2 thanh trượt âm lượng (loa)
@@ -927,6 +958,62 @@ struct VideoPlayerView: View {
             return String(format: "%.1fx", speed)
         }
         return String(format: "%.2fx", speed)
+    }
+
+    /// Trích xuất chính xác frame hiện tại khi video đang dừng và lưu vào cùng album với tên `<tên_video>_extract_00xx.jpg`
+    private func captureAndSaveCurrentFrame() {
+        let targetTime = player?.currentTime() ?? CMTime(seconds: currentTime, preferredTimescale: 600)
+        let videoURL = url
+
+        Task.detached(priority: .userInitiated) {
+            let asset = AVURLAsset(url: videoURL)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+
+            guard let cgImage = try? generator.copyCGImage(at: targetTime, actualTime: nil) else {
+                return
+            }
+            let uiImage = UIImage(cgImage: cgImage)
+            guard let jpegData = uiImage.jpegData(compressionQuality: 0.95) else {
+                return
+            }
+
+            let folderURL = videoURL.deletingLastPathComponent()
+            let baseName = (videoURL.lastPathComponent as NSString).deletingPathExtension
+            let fm = FileManager.default
+
+            var index = 1
+            var destURL: URL
+            repeat {
+                let suffix = String(format: "%04d", index)
+                destURL = folderURL.appendingPathComponent("\(baseName)_extract_\(suffix).jpg")
+                index += 1
+            } while fm.fileExists(atPath: destURL.path)
+
+            do {
+                try jpegData.write(to: destURL, options: .atomic)
+                let savedFilename = destURL.lastPathComponent
+                await MainActor.run {
+                    dataManager.reloadData()
+                    withAnimation {
+                        savedPictureBannerText = "✓ Đã lưu: \(savedFilename)"
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                        withAnimation {
+                            if savedPictureBannerText == "✓ Đã lưu: \(savedFilename)" {
+                                savedPictureBannerText = nil
+                            }
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    dataManager.lastErrorMessage = "Không thể lưu ảnh từ video: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 }
 

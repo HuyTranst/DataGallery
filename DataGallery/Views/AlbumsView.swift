@@ -41,8 +41,11 @@ struct AlbumsView: View {
     @State private var renameText = ""
 
     @State private var albumToDelete: AlbumItem?
+    @State private var albumToConvertPNG: AlbumItem?
     @State private var exportedZipURL: URL?
     @State private var isExporting: Bool = false
+    @State private var isConvertingPNG: Bool = false
+    @State private var convertResultMessage: String?
 
     private let horizontalPadding: CGFloat = 16
     private let columnSpacing: CGFloat = 14
@@ -231,12 +234,12 @@ struct AlbumsView: View {
             }
         }
         .overlay {
-            if isExporting {
+            if isExporting || isConvertingPNG {
                 ZStack {
                     Color.black.opacity(0.35).ignoresSafeArea()
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("Đang nén Album thành .zip...")
+                        Text(isConvertingPNG ? "Đang chuyển PNG sang JPG..." : "Đang nén Album thành .zip...")
                             .font(.subheadline.weight(.medium))
                     }
                     .padding(20)
@@ -288,6 +291,39 @@ struct AlbumsView: View {
         } message: {
             Text("Mọi ảnh và video nằm trong album này sẽ bị xóa khỏi thư mục data.")
         }
+        .confirmationDialog(
+            "Chuyển tất cả PNG sang JPG?",
+            isPresented: Binding(
+                get: { albumToConvertPNG != nil },
+                set: { if !$0 { albumToConvertPNG = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Chuyển sang JPG và xóa file PNG gốc", role: .destructive) {
+                if let album = albumToConvertPNG {
+                    isConvertingPNG = true
+                    Task {
+                        let count = await dataManager.convertAllPNGToJPG(in: album)
+                        isConvertingPNG = false
+                        convertResultMessage = count > 0
+                            ? "Đã chuyển \(count) ảnh PNG sang JPG và xóa file PNG gốc."
+                            : "Không có ảnh PNG nào trong album \"\(album.name)\"."
+                    }
+                }
+                albumToConvertPNG = nil
+            }
+            Button("Hủy", role: .cancel) { albumToConvertPNG = nil }
+        } message: {
+            Text("Tất cả tệp .png trong album \"\(albumToConvertPNG?.name ?? "")\" sẽ được chuyển thành .jpg và xóa tệp .png gốc.")
+        }
+        .alert("Chuyển đổi hoàn tất", isPresented: Binding(
+            get: { convertResultMessage != nil },
+            set: { if !$0 { convertResultMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { convertResultMessage = nil }
+        } message: {
+            Text(convertResultMessage ?? "")
+        }
     }
 
     @ViewBuilder
@@ -326,6 +362,12 @@ struct AlbumsView: View {
                 }
             } label: {
                 Label("Export (.zip)", systemImage: "square.and.arrow.up")
+            }
+
+            Button {
+                albumToConvertPNG = album
+            } label: {
+                Label("Chuyển PNG → JPG (Xóa PNG)", systemImage: "photo.on.rectangle")
             }
 
             Button {

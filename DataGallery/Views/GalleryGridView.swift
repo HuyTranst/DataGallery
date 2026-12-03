@@ -25,6 +25,9 @@ struct GalleryGridView: View {
     @State private var itemToExport: MediaItem?
     @State private var shareFileURL: URL?
     @State private var showingSavedSuccessAlert: Bool = false
+    @State private var showingConvertPNGConfirm: Bool = false
+    @State private var isConvertingPNG: Bool = false
+    @State private var convertPNGResultMessage: String?
 
     @State private var viewerContext: ViewerContext?
 
@@ -122,6 +125,12 @@ struct GalleryGridView: View {
 
                         if let currentAlbum = album {
                             Divider()
+                            Button {
+                                showingConvertPNGConfirm = true
+                            } label: {
+                                Label("Chuyển PNG → JPG (Xóa PNG)", systemImage: "photo.on.rectangle")
+                            }
+
                             Button {
                                 Task {
                                     if let zipURL = await dataManager.exportAlbumAsZip(currentAlbum) {
@@ -252,6 +261,50 @@ struct GalleryGridView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Đã lưu vào Bộ sưu tập của iPhone.")
+        }
+        .confirmationDialog(
+            "Chuyển tất cả PNG sang JPG?",
+            isPresented: $showingConvertPNGConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Chuyển sang JPG và xóa file PNG gốc", role: .destructive) {
+                if let currentAlbum = album {
+                    isConvertingPNG = true
+                    Task {
+                        let count = await dataManager.convertAllPNGToJPG(in: currentAlbum)
+                        isConvertingPNG = false
+                        convertPNGResultMessage = count > 0
+                            ? "Đã chuyển \(count) ảnh PNG sang JPG và xóa file PNG gốc."
+                            : "Không có ảnh PNG nào trong album này."
+                    }
+                }
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("Mọi file .png trong album này sẽ được chuyển sang .jpg và xóa file .png gốc.")
+        }
+        .alert("Chuyển đổi hoàn tất", isPresented: Binding(
+            get: { convertPNGResultMessage != nil },
+            set: { if !$0 { convertPNGResultMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { convertPNGResultMessage = nil }
+        } message: {
+            Text(convertPNGResultMessage ?? "")
+        }
+        .overlay {
+            if isConvertingPNG {
+                ZStack {
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Đang chuyển PNG sang JPG...")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .padding(20)
+                    .background(.ultraThickMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                }
+            }
         }
         .sheet(isPresented: $showingMoveSheet) {
             MoveToAlbumSheet(itemsToMove: selectedItems) {

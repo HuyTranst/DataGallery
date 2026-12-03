@@ -45,6 +45,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSPhotoLibraryUsageDescription: "Ứng dụng cần quyền truy cập Thư viện ảnh để sao chép ảnh và video vào thư mục data của ứng dụng."
+        NSPhotoLibraryAddUsageDescription: "Ứng dụng cần quyền lưu ảnh và video vào Bộ sưu tập của iPhone."
         NSLocalNetworkUsageDescription: "Ứng dụng cần quyền truy cập mạng cục bộ để mở máy chủ Wi-Fi nhận ảnh và video từ máy tính."
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

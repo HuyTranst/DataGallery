@@ -3,6 +3,7 @@ import Network
 import UIKit
 import ImageIO
 import AVFoundation
+import Photos
 
 /// HTTP Server nội bộ chạy qua Wi-Fi local (giống AirDroid):
 /// - Upload ảnh/video từ máy tính vào Album trên iPhone
@@ -260,6 +261,11 @@ final class WiFiTransferServer: ObservableObject {
             }
         }
 
+        if albumParam == "__photos__" {
+            handleListPhotosLibraryItems(connection: connection)
+            return
+        }
+
         if albumParam == "__all__" {
             scanDir(baseDataURL, prefix: "")
             if let subdirs = try? fm.contentsOfDirectory(at: baseDataURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
@@ -307,6 +313,12 @@ final class WiFiTransferServer: ObservableObject {
     }
 
     private func handleServeThumbnail(relativePath: String, connection: NWConnection) {
+        if relativePath.hasPrefix("photos://") {
+            let localID = String(relativePath.dropFirst("photos://".count))
+            handleServePhotosThumbnail(localIdentifier: localID, connection: connection)
+            return
+        }
+
         guard let fileURL = resolveSafeMediaURL(relativePath: relativePath) else {
             sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
             return
@@ -351,6 +363,12 @@ final class WiFiTransferServer: ObservableObject {
     }
 
     private func handleServeFile(relativePath: String, asAttachment: Bool, connection: NWConnection) {
+        if relativePath.hasPrefix("photos://") {
+            let localID = String(relativePath.dropFirst("photos://".count))
+            handleServePhotosFile(localIdentifier: localID, asAttachment: asAttachment, connection: connection)
+            return
+        }
+
         guard let fileURL = resolveSafeMediaURL(relativePath: relativePath),
               let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
               let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
@@ -396,14 +414,45 @@ final class WiFiTransferServer: ObservableObject {
         let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
         let paths = (obj?["paths"] as? [String]) ?? []
         var deletedCount = 0
+        var photoIDsToDelete: [String] = []
 
         for relPath in paths {
-            if let fileURL = resolveSafeMediaURL(relativePath: relPath) {
+            if relPath.hasPrefix("photos://") {
+                photoIDsToDelete.append(String(relPath.dropFirst("photos://".count)))
+            } else if let fileURL = resolveSafeMediaURL(relativePath: relPath) {
                 ThumbnailCache.shared.invalidate(url: fileURL)
                 if (try? FileManager.default.removeItem(at: fileURL)) != nil {
                     deletedCount += 1
                 }
             }
+        }
+
+        if !photoIDsToDelete.isEmpty {
+            Task {
+                let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                var photoDeleted = 0
+                if status == .authorized || status == .limited {
+                    let assets = PHAsset.fetchAssets(withLocalIdentifiers: photoIDsToDelete, options: nil)
+                    if assets.count > 0 {
+                        do {
+                            try await PHPhotoLibrary.shared().performChanges {
+                                PHAssetChangeRequest.deleteAssets(assets)
+                            }
+                            photoDeleted = assets.count
+                        } catch {}
+                    }
+                }
+                let total = deletedCount + photoDeleted
+                DispatchQueue.main.async {
+                    DataManager.shared.reloadData()
+                    if total > 0 {
+                        self.receivedLog.insert("🗑 Đã xóa \(total) tệp từ Web", at: 0)
+                    }
+                }
+                let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "deleted": total])) ?? Data("{\"ok\":true}".utf8)
+                self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+            }
+            return
         }
 
         DispatchQueue.main.async {
@@ -415,6 +464,158 @@ final class WiFiTransferServer: ObservableObject {
 
         let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "deleted": deletedCount])) ?? Data("{\"ok\":true}".utf8)
         sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+    }
+
+    // MARK: - Bộ sưu tập iPhone (PHPhotoLibrary) cho Web UI
+
+    private func handleListPhotosLibraryItems(connection: NWConnection) {
+        Task {
+            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard status == .authorized || status == .limited else {
+                let errJSON = Data("{\"items\":[],\"error\":\"Chưa cấp quyền Bộ sưu tập iPhone\"}".utf8)
+                self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: errJSON)
+                return
+            }
+
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.fetchLimit = 300
+            let fetchResult = PHAsset.fetchAssets(with: options)
+
+            let isoFormatter = ISO8601DateFormatter()
+            var itemsJSON: [[String: Any]] = []
+            fetchResult.enumerateObjects { asset, _, _ in
+                let typeStr: String
+                switch asset.mediaType {
+                case .image: typeStr = "image"
+                case .video: typeStr = "video"
+                default: return
+                }
+                let resources = PHAssetResource.assetResources(for: asset)
+                let primaryRes = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto || $0.type == .fullSizeVideo }) ?? resources.first
+                let filename = primaryRes?.originalFilename ?? (typeStr == "video" ? "video.mov" : "image.jpg")
+                let fileSize = (primaryRes?.value(forKey: "fileSize") as? Int64) ?? 0
+                let dateStr = isoFormatter.string(from: asset.creationDate ?? Date.distantPast)
+
+                itemsJSON.append([
+                    "path": "photos://\(asset.localIdentifier)",
+                    "name": filename,
+                    "type": typeStr,
+                    "size": fileSize,
+                    "date": dateStr
+                ])
+            }
+
+            let payload = (try? JSONSerialization.data(withJSONObject: ["items": itemsJSON])) ?? Data("{\"items\":[]}".utf8)
+            self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: payload)
+        }
+    }
+
+    private func handleServePhotosThumbnail(localIdentifier: String, connection: NWConnection) {
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = result.firstObject else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+            return
+        }
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        options.isSynchronous = false
+
+        PHImageManager.default().requestImage(
+            for: asset,
+            targetSize: CGSize(width: 280, height: 280),
+            contentMode: .aspectFill,
+            options: options
+        ) { image, info in
+            let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+            if isDegraded { return }
+            if let image, let jpegData = image.jpegData(compressionQuality: 0.72) {
+                self.sendResponse(
+                    connection: connection,
+                    status: "200 OK",
+                    contentType: "image/jpeg",
+                    extraHeaders: "Cache-Control: public, max-age=3600\r\n",
+                    body: jpegData
+                )
+            } else {
+                self.sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("No Thumb".utf8))
+            }
+        }
+    }
+
+    private func handleServePhotosFile(localIdentifier: String, asAttachment: Bool, connection: NWConnection) {
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+        guard let asset = result.firstObject else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+            return
+        }
+
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = resources.first(where: { $0.type == .fullSizeVideo || $0.type == .video || $0.type == .fullSizePhoto || $0.type == .photo }) ?? resources.first else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+            return
+        }
+
+        let filename = resource.originalFilename
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("ph_\(UUID().uuidString)_\(filename)")
+        try? FileManager.default.removeItem(at: tempURL)
+
+        let reqOptions = PHAssetResourceRequestOptions()
+        reqOptions.isNetworkAccessAllowed = true
+
+        PHAssetResourceManager.default().writeData(for: resource, toFile: tempURL, options: reqOptions) { error in
+            if error != nil {
+                try? FileManager.default.removeItem(at: tempURL)
+                self.sendResponse(connection: connection, status: "500 Internal Server Error", contentType: "text/plain", body: Data("Error".utf8))
+                return
+            }
+
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path),
+                  let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+                  let handle = try? FileHandle(forReadingFrom: tempURL) else {
+                try? FileManager.default.removeItem(at: tempURL)
+                self.sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+                return
+            }
+
+            let ext = (filename as NSString).pathExtension.lowercased()
+            let mimeType = self.mimeTypeForExtension(ext)
+            let disposition = asAttachment ? "Content-Disposition: attachment; filename=\"\(filename)\"\r\n" : ""
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(mimeType)\r\nContent-Length: \(fileSize)\r\n\(disposition)Connection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+
+            connection.send(content: Data(header.utf8), completion: .contentProcessed { err in
+                if err != nil {
+                    try? handle.close()
+                    try? FileManager.default.removeItem(at: tempURL)
+                    connection.cancel()
+                    return
+                }
+                self.streamTempFileAndDelete(connection: connection, handle: handle, tempURL: tempURL)
+            })
+        }
+    }
+
+    private func streamTempFileAndDelete(connection: NWConnection, handle: FileHandle, tempURL: URL) {
+        let chunkSize = 256 * 1024
+        let chunk = (try? handle.read(upToCount: chunkSize)) ?? Data()
+        if chunk.isEmpty {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: tempURL)
+            connection.cancel()
+            return
+        }
+        connection.send(content: chunk, completion: .contentProcessed { [weak self] err in
+            if err != nil {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: tempURL)
+                connection.cancel()
+                return
+            }
+            self?.streamTempFileAndDelete(connection: connection, handle: handle, tempURL: tempURL)
+        })
     }
 
     private func handleMoveItems(bodyData: Data, connection: NWConnection) {
@@ -582,13 +783,15 @@ final class WiFiTransferServer: ObservableObject {
         initialBody: Data
     ) {
         let fm = FileManager.default
-        let dataDir = dataDirectoryURL
+        let isPhotosTarget = (albumName == "__photos__")
         let targetDir: URL
-        if albumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || albumName == "__all__" {
-            targetDir = dataDir
+        if isPhotosTarget {
+            targetDir = fm.temporaryDirectory
+        } else if albumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || albumName == "__all__" {
+            targetDir = dataDirectoryURL
         } else {
             let safeAlbum = sanitizeFilename(albumName)
-            targetDir = dataDir.appendingPathComponent(safeAlbum, isDirectory: true)
+            targetDir = dataDirectoryURL.appendingPathComponent(safeAlbum, isDirectory: true)
             try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
         }
 
@@ -673,6 +876,40 @@ final class WiFiTransferServer: ObservableObject {
     private func finishUpload(handle: FileHandle, destURL: URL, albumName: String, connection: NWConnection) {
         try? handle.close()
         let savedName = destURL.lastPathComponent
+
+        if albumName == "__photos__" {
+            let ext = destURL.pathExtension.lowercased()
+            let isVideo = videoExtensions.contains(ext)
+            Task {
+                let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                var ok = false
+                if status == .authorized || status == .limited {
+                    do {
+                        try await PHPhotoLibrary.shared().performChanges {
+                            if isVideo {
+                                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: destURL)
+                            } else {
+                                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: destURL)
+                            }
+                        }
+                        ok = true
+                    } catch {
+                        ok = false
+                    }
+                }
+                try? FileManager.default.removeItem(at: destURL)
+                DispatchQueue.main.async {
+                    if ok {
+                        self.receivedLog.insert("✓ \(savedName) → Bộ sưu tập iPhone", at: 0)
+                        if self.receivedLog.count > 50 { self.receivedLog.removeLast() }
+                    }
+                }
+                let json = (try? JSONSerialization.data(withJSONObject: ["ok": ok, "file": savedName])) ?? Data("{\"ok\":false}".utf8)
+                self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+            }
+            return
+        }
+
         let targetLabel = (albumName.isEmpty || albumName == "__all__") ? "Chưa phân loại" : albumName
 
         DispatchQueue.main.async {
@@ -902,6 +1139,11 @@ final class WiFiTransferServer: ObservableObject {
               optAll.value = '__all__';
               optAll.textContent = 'Tất cả ảnh & video trong data';
               sel.appendChild(optAll);
+
+              const optPhotos = document.createElement('option');
+              optPhotos.value = '__photos__';
+              optPhotos.textContent = '📱 Bộ sưu tập iPhone (Photos)';
+              sel.appendChild(optPhotos);
 
               (data.albums || []).forEach(name => {
                 const opt = document.createElement('option');
