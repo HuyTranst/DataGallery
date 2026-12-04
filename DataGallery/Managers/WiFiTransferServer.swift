@@ -200,6 +200,10 @@ final class WiFiTransferServer: ObservableObject {
             readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
                 self.handleMoveItems(bodyData: bodyData, connection: connection)
             }
+        } else if method == "POST" && path == "/download-zip" {
+            readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
+                self.handleDownloadZip(bodyData: bodyData, connection: connection)
+            }
         } else if method == "POST" && path == "/upload" {
             let albumParam = urlComponents?.queryItems?.first(where: { $0.name == "album" })?.value ?? ""
             let encodedName = headers["x-file-name"] ?? "upload_\(Int(Date().timeIntervalSince1970)).jpg"
@@ -659,6 +663,82 @@ final class WiFiTransferServer: ObservableObject {
 
         let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "moved": movedCount])) ?? Data("{\"ok\":true}".utf8)
         sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+    }
+
+    private func handleDownloadZip(bodyData: Data, connection: NWConnection) {
+        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+        let paths = (obj?["paths"] as? [String]) ?? []
+
+        guard !paths.isEmpty else {
+            sendResponse(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("No paths".utf8))
+            return
+        }
+
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let stageDir = fm.temporaryDirectory.appendingPathComponent("zip_stage_\(UUID().uuidString)", isDirectory: true)
+            try? fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+
+            for relPath in paths {
+                if relPath.hasPrefix("photos://") {
+                    let localID = String(relPath.dropFirst("photos://".count))
+                    let result = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
+                    if let asset = result.firstObject {
+                        let resources = PHAssetResource.assetResources(for: asset)
+                        if let resource = resources.first(where: { $0.type == .fullSizeVideo || $0.type == .video || $0.type == .fullSizePhoto || $0.type == .photo }) ?? resources.first {
+                            let dest = self.uniqueFileURL(in: stageDir, preferred: resource.originalFilename, fm: fm)
+                            let reqOpts = PHAssetResourceRequestOptions()
+                            reqOpts.isNetworkAccessAllowed = true
+                            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                                PHAssetResourceManager.default().writeData(for: resource, toFile: dest, options: reqOpts) { _ in
+                                    cont.resume()
+                                }
+                            }
+                        }
+                    }
+                } else if let sourceURL = self.resolveSafeMediaURL(relativePath: relPath) {
+                    let dest = self.uniqueFileURL(in: stageDir, preferred: sourceURL.lastPathComponent, fm: fm)
+                    try? fm.copyItem(at: sourceURL, to: dest)
+                }
+            }
+
+            let tempZipURL = fm.temporaryDirectory.appendingPathComponent("DataGallery_\(Int(Date().timeIntervalSince1970)).zip")
+            try? fm.removeItem(at: tempZipURL)
+
+            var coordError: NSError?
+            var zippedSuccess = false
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(readingItemAt: stageDir, options: .forUploading, error: &coordError) { zippedURL in
+                do {
+                    try fm.copyItem(at: zippedURL, to: tempZipURL)
+                    zippedSuccess = true
+                } catch {
+                    zippedSuccess = false
+                }
+            }
+
+            try? fm.removeItem(at: stageDir)
+
+            guard zippedSuccess,
+                  let attrs = try? fm.attributesOfItem(atPath: tempZipURL.path),
+                  let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+                  let handle = try? FileHandle(forReadingFrom: tempZipURL) else {
+                try? fm.removeItem(at: tempZipURL)
+                self.sendResponse(connection: connection, status: "500 Internal Server Error", contentType: "text/plain", body: Data("ZIP Error".utf8))
+                return
+            }
+
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: \(fileSize)\r\nContent-Disposition: attachment; filename=\"DataGallery_Selected.zip\"\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+            connection.send(content: Data(header.utf8), completion: .contentProcessed { err in
+                if err != nil {
+                    try? handle.close()
+                    try? fm.removeItem(at: tempZipURL)
+                    connection.cancel()
+                    return
+                }
+                self.streamTempFileAndDelete(connection: connection, handle: handle, tempURL: tempZipURL)
+            })
+        }
     }
 
     private func mimeTypeForExtension(_ ext: String) -> String {
@@ -1284,9 +1364,36 @@ final class WiFiTransferServer: ObservableObject {
 
             async function downloadSelected() {
               const list = [...selectedPaths];
-              for (let i = 0; i < list.length; i++) {
-                downloadOne(encodeURIComponent(list[i]));
-                await new Promise(r => setTimeout(r, 350));
+              if (list.length === 0) return;
+              if (list.length === 1) {
+                downloadOne(encodeURIComponent(list[0]));
+                return;
+              }
+              const btnDl = document.getElementById('btnDownloadSel');
+              const origText = btnDl.textContent;
+              btnDl.disabled = true;
+              btnDl.textContent = `Đang nén ${list.length} tệp...`;
+              try {
+                const res = await fetch('/download-zip', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ paths: list })
+                });
+                if (!res.ok) throw new Error('ZIP failed');
+                const blob = await res.blob();
+                const blobUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = blobUrl;
+                a.download = 'DataGallery_Selected.zip';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+              } catch (e) {
+                alert('Không thể nén và tải nhiều tệp. Vui lòng thử lại.');
+              } finally {
+                btnDl.disabled = false;
+                btnDl.textContent = origText;
               }
             }
 
