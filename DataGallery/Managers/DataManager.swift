@@ -518,6 +518,27 @@ final class DataManager: ObservableObject {
         }
     }
 
+    /// Đọc thông tin TikTok / Facebook của một Album từ tệp ẩn `.album_info.json`
+    func loadAlbumInfo(for album: AlbumItem) -> AlbumProfileInfo {
+        let infoURL = album.url.appendingPathComponent(".album_info.json")
+        guard let data = try? Data(contentsOf: infoURL),
+              let decoded = try? JSONDecoder().decode(AlbumProfileInfo.self, from: data) else {
+            return AlbumProfileInfo()
+        }
+        return decoded
+    }
+
+    /// Lưu thông tin TikTok / Facebook của một Album vào tệp ẩn `.album_info.json`
+    func saveAlbumInfo(_ info: AlbumProfileInfo, for album: AlbumItem) {
+        let infoURL = album.url.appendingPathComponent(".album_info.json")
+        do {
+            let data = try JSONEncoder().encode(info)
+            try data.write(to: infoURL, options: .atomic)
+        } catch {
+            lastErrorMessage = "Không thể lưu thông tin album: \(error.localizedDescription)"
+        }
+    }
+
     /// Đổi tên album
     func renameAlbum(_ album: AlbumItem, to newName: String) {
         let trimmed = sanitizeFolderName(newName)

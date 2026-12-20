@@ -41,3 +41,9 @@ struct AlbumItem: Identifiable, Hashable {
         lhs.url == rhs.url
     }
 }
+
+/// Thông tin chi tiết gắn với một Album (lưu trong `.album_info.json` bên trong thư mục Album)
+struct AlbumProfileInfo: Codable, Equatable {
+    var tiktok: String = ""
+    var facebook: String = ""
+}

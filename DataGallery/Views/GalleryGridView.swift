@@ -18,6 +18,7 @@ struct GalleryGridView: View {
     @State private var showingMoveSheet: Bool = false
     @State private var showingDeleteConfirm: Bool = false
     @State private var showingSettings: Bool = false
+    @State private var showingAlbumInfo: Bool = false
 
     @State private var importedAssetIDsToConfirmDelete: [String] = []
     @State private var showingDeleteOriginalAlert: Bool = false
@@ -113,7 +114,25 @@ struct GalleryGridView: View {
             }
         }
         .navigationTitle(navigationTitle)
+        .navigationBarTitleDisplayMode(album != nil ? .inline : .automatic)
         .toolbar {
+            if let currentAlbum = album {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        Text(currentAlbum.name)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Button {
+                            showingAlbumInfo = true
+                        } label: {
+                            Image(systemName: "info.circle")
+                                .font(.subheadline)
+                                .foregroundColor(.blue)
+                        }
+                    }
+                }
+            }
+
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if !isSelecting {
                     Menu {
@@ -316,6 +335,12 @@ struct GalleryGridView: View {
         .sheet(isPresented: $showingSettings) {
             SettingsView()
                 .environmentObject(dataManager)
+        }
+        .sheet(isPresented: $showingAlbumInfo) {
+            if let currentAlbum = album {
+                AlbumInfoSheet(album: currentAlbum)
+                    .environmentObject(dataManager)
+            }
         }
         .confirmationDialog(
             "Xóa \(selectedURLs.count) mục đã chọn?",

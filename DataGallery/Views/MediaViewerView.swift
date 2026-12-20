@@ -1,6 +1,7 @@
 import SwiftUI
+import AVFoundation
 
-/// Trình xem ảnh và video toàn màn hình, hỗ trợ slideshow tự động chuyển ảnh theo số giây tùy chỉnh
+/// Trình xem ảnh và video toàn màn hình, hỗ trợ slideshow tự động chuyển ảnh kèm nhạc nền tùy chỉnh
 struct MediaViewerView: View {
     @EnvironmentObject private var dataManager: DataManager
     @Environment(\.dismiss) private var dismiss
@@ -20,9 +21,12 @@ struct MediaViewerView: View {
     // Cài đặt trình chiếu ảnh (Slideshow) & Full ảnh mặc định
     @AppStorage("slideshowIntervalSeconds") private var slideshowInterval: Double = 3.0
     @AppStorage("defaultImageFullMode") private var defaultImageFullMode: Bool = false
+    @AppStorage("selectedSlideshowMusicFilename") private var selectedSlideshowMusicFilename: String = ""
     @State private var isSlideshowRunning: Bool = false
     @State private var elapsedSinceLastSlide: Double = 0
     @State private var showingSlideshowSheet: Bool = false
+    @State private var slideshowAudioPlayer: AVPlayer?
+    @State private var slideshowAudioEndObserver: NSObjectProtocol?
 
     private let slideshowTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
@@ -74,6 +78,10 @@ struct MediaViewerView: View {
                 .ignoresSafeArea()
                 .onChange(of: currentIndex) { _ in
                     elapsedSinceLastSlide = 0
+                    syncSlideshowMusic()
+                }
+                .onChange(of: isSlideshowRunning) { _ in
+                    syncSlideshowMusic()
                 }
             }
 
@@ -91,6 +99,9 @@ struct MediaViewerView: View {
         .statusBarHidden(!showControls)
         .onAppear {
             isFullScreenFill = defaultImageFullMode
+        }
+        .onDisappear {
+            stopSlideshowMusic()
         }
         .onReceive(slideshowTimer) { _ in
             guard isSlideshowRunning, currentItem?.type == .image, items.count > 1 else {
@@ -367,6 +378,55 @@ struct MediaViewerView: View {
                 return
             }
         }
+    }
+
+    private func syncSlideshowMusic() {
+        guard isSlideshowRunning,
+              currentItem?.type == .image,
+              !selectedSlideshowMusicFilename.isEmpty else {
+            stopSlideshowMusic()
+            return
+        }
+
+        let musicURL = dataManager.musicDirectoryURL.appendingPathComponent(selectedSlideshowMusicFilename)
+        guard FileManager.default.fileExists(atPath: musicURL.path) else {
+            stopSlideshowMusic()
+            return
+        }
+
+        if let existing = slideshowAudioPlayer {
+            existing.play()
+            return
+        }
+
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+
+        let item = AVPlayerItem(url: musicURL)
+        let player = AVPlayer(playerItem: item)
+        slideshowAudioEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { _ in
+            player.seek(to: .zero) { _ in
+                if self.isSlideshowRunning && self.currentItem?.type == .image {
+                    player.play()
+                }
+            }
+        }
+        slideshowAudioPlayer = player
+        player.play()
+    }
+
+    private func stopSlideshowMusic() {
+        slideshowAudioPlayer?.pause()
+        if let obs = slideshowAudioEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        slideshowAudioEndObserver = nil
+        slideshowAudioPlayer = nil
     }
 }
 

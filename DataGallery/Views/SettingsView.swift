@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage("overlayAudioVolume") private var overlayAudioVolume: Double = 1.0
     @AppStorage("gridColumnCount") private var gridColumnCount: Int = 3
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
+    @AppStorage("selectedSlideshowMusicFilename") private var selectedSlideshowMusicFilename: String = ""
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
     @AppStorage("aiVoiceProvider") private var aiVoiceProviderRaw: String = AIVoiceProvider.edgeHoaiMy.rawValue
     @AppStorage("openAIAPIKey") private var openAIAPIKey: String = ""
@@ -62,6 +63,13 @@ struct SettingsView: View {
                         Text("3 cột (Lớn)").tag(3)
                         Text("4 cột (Vừa)").tag(4)
                         Text("5 cột (Nhỏ)").tag(5)
+                    }
+
+                    Picker("Nhạc nền khi Tự chuyển ảnh", selection: $selectedSlideshowMusicFilename) {
+                        Text("Không phát nhạc").tag("")
+                        ForEach(dataManager.musicFiles, id: \.self) { fileURL in
+                            Text(fileURL.lastPathComponent).tag(fileURL.lastPathComponent)
+                        }
                     }
                 } header: {
                     Text("Trình xem Ảnh & Lưới")

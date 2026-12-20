@@ -182,13 +182,16 @@ struct ImageEditorView: View {
     var onSavedNewItem: ((URL) -> Void)?
 
     @State private var originalImage: UIImage?
+    @State private var previewBaseImage: UIImage?
     @State private var previewImage: UIImage?
+    @State private var previewTask: Task<Void, Never>?
     @State private var settings = ImageEditSettings()
     @State private var isShowingOriginal: Bool = false
     @State private var isProcessing: Bool = false
     @State private var isCallingGemini: Bool = false
     @State private var showingSaveOptions: Bool = false
     @State private var showingCropSheet: Bool = false
+    @State private var showingLegStretchSheet: Bool = false
     @State private var errorMessage: String?
 
     // Chế độ chạm xóa mụn, nốt ruồi, vết dơ
@@ -311,6 +314,15 @@ struct ImageEditorView: View {
                             }
 
                             presetButton(
+                                title: "Kéo dài chân",
+                                icon: "arrow.up.and.down",
+                                active: settings.legStretch.isActive
+                            ) {
+                                isSpotHealMode = false
+                                showingLegStretchSheet = true
+                            }
+
+                            presetButton(
                                 title: "Xóa mụn/Dơ",
                                 icon: "bandage",
                                 active: isSpotHealMode
@@ -423,12 +435,17 @@ struct ImageEditorView: View {
             .preferredColorScheme(.dark)
             .task {
                 if let loaded = UIImage(contentsOfFile: item.url.path) {
-                    originalImage = ImageEnhancer.normalizedUpImage(loaded)
-                    await updatePreview()
+                    let normalized = ImageEnhancer.normalizedUpImage(loaded)
+                    originalImage = normalized
+                    previewBaseImage = ImageEnhancer.resizeIfNeeded(normalized, maxDimension: 960)
+                    previewImage = previewBaseImage
                 }
             }
             .onChange(of: settings) { _ in
-                Task { await updatePreview() }
+                scheduleDebouncedPreview()
+            }
+            .onDisappear {
+                previewTask?.cancel()
             }
             .fullScreenCover(isPresented: $showingCropSheet) {
                 if let originalImage {
@@ -437,6 +454,16 @@ struct ImageEditorView: View {
                         initialNormalizedRect: settings.cropRectNormalized
                     ) { newCropRect in
                         settings.cropRectNormalized = newCropRect
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $showingLegStretchSheet) {
+                if let baseForStretch = previewBaseImage ?? originalImage {
+                    LegStretchView(
+                        image: baseForStretch,
+                        initialConfig: settings.legStretch
+                    ) { newConfig in
+                        settings.legStretch = newConfig
                     }
                 }
             }
@@ -513,23 +540,41 @@ struct ImageEditorView: View {
         }
     }
 
-    private func updatePreview() async {
-        guard let originalImage else { return }
-        if settings == ImageEditSettings() {
-            previewImage = originalImage
+    private func scheduleDebouncedPreview() {
+        previewTask?.cancel()
+        let currentSettings = settings
+        guard let baseImg = previewBaseImage ?? originalImage else { return }
+
+        if currentSettings == ImageEditSettings() {
+            previewImage = baseImg
+            isProcessing = false
             return
         }
-        if settings.useCoreMLRealESRGAN {
-            isProcessing = true
-        }
-        let result = await ImageEnhancer.shared.process(
-            image: originalImage,
-            settings: settings,
-            maxPreviewDimension: 1200
-        )
-        isProcessing = false
-        if let result {
-            previewImage = result
+
+        previewTask = Task {
+            // Chờ 110ms để tránh chạy chồng hàng chục tác vụ GPU khi người dùng kéo thanh trượt nhanh
+            try? await Task.sleep(nanoseconds: 110_000_000)
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run {
+                if currentSettings.useCoreMLRealESRGAN {
+                    isProcessing = true
+                }
+            }
+
+            let result = await ImageEnhancer.shared.process(
+                image: baseImg,
+                settings: currentSettings,
+                maxPreviewDimension: 960
+            )
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run {
+                isProcessing = false
+                if let result {
+                    previewImage = result
+                }
+            }
         }
     }
 

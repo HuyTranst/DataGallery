@@ -12,6 +12,17 @@ struct HealingSpot: Equatable, Identifiable {
     let radiusRatio: CGFloat // Tỷ lệ bán kính so với cạnh nhỏ của ảnh
 }
 
+/// Cấu hình kéo dài chân (chia 3 vùng dọc: giữ nguyên phần trên & dưới, kéo giãn vùng giữa)
+struct LegStretchConfig: Equatable {
+    var topY: CGFloat = 0.50       // Mép trên vùng kéo (0...1), mặc định nửa dưới
+    var bottomY: CGFloat = 0.95    // Mép dưới vùng kéo (0...1)
+    var stretchAmount: Double = 0.0 // 0.0 ... 0.5 (+0% đến +50% chiều cao vùng chọn)
+
+    var isActive: Bool {
+        stretchAmount > 0.005 && bottomY > topY + 0.05
+    }
+}
+
 /// Bộ thông số chỉnh sửa ảnh
 struct ImageEditSettings: Equatable {
     var sharpness: Double = 0.0      // 0.0 ... 2.0
@@ -26,6 +37,7 @@ struct ImageEditSettings: Equatable {
     var useCoreMLRealESRGAN: Bool = false
     var healingSpots: [HealingSpot] = []
     var cropRectNormalized: CGRect? = nil
+    var legStretch: LegStretchConfig = LegStretchConfig()
 }
 
 /// Bộ xử lý ảnh tốc độ cao bằng Core Image (Metal GPU) và CoreML Real-ESRGAN (Neural Engine) chạy 100% local trên iPhone
@@ -33,10 +45,11 @@ final class ImageEnhancer {
     static let shared = ImageEnhancer()
 
     private let context: CIContext
+    private let renderQueue = DispatchQueue(label: "com.huytranst.datagallery.imageenhancer.serial", qos: .userInitiated)
     private var cachedESRGANModel: MLModel?
 
     private init() {
-        self.context = CIContext(options: [.useSoftwareRenderer: false])
+        self.context = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
     }
 
     var isRealESRGANAvailable: Bool {
@@ -156,9 +169,14 @@ final class ImageEnhancer {
     func process(image: UIImage, settings: ImageEditSettings, maxPreviewDimension: CGFloat? = nil) async -> UIImage? {
         var baseImage = image
 
-        // Nếu có vùng crop và đang dùng RealESRGAN, crop ảnh gốc trước để AI chỉ tập trung nâng nét vùng cần giữ
+        // Nếu có vùng crop, cắt ảnh gốc trước
         if let normCrop = settings.cropRectNormalized {
             baseImage = Self.cropUIImage(baseImage, normalizedRect: normCrop)
+        }
+
+        // Nếu có kéo dài chân, áp dụng trước khi chạy bộ lọc
+        if settings.legStretch.isActive {
+            baseImage = Self.applyLegStretch(settings.legStretch, to: baseImage)
         }
 
         if settings.useCoreMLRealESRGAN && isRealESRGANAvailable {
@@ -168,115 +186,121 @@ final class ImageEnhancer {
             }
         }
 
-        return await Task.detached(priority: .userInitiated) {
-            guard var ciImage = CIImage(image: baseImage) else { return nil }
-
-            let orientation = Self.cgImagePropertyOrientation(from: baseImage.imageOrientation)
-            ciImage = ciImage.oriented(orientation)
-
-            if let maxDim = maxPreviewDimension {
-                let extent = ciImage.extent
-                let currentMax = max(extent.width, extent.height)
-                if currentMax > maxDim && currentMax > 0 {
-                    let scale = maxDim / currentMax
-                    let lanczos = CIFilter.lanczosScaleTransform()
-                    lanczos.inputImage = ciImage
-                    lanczos.scale = Float(scale)
-                    lanczos.aspectRatio = 1.0
-                    if let out = lanczos.outputImage {
-                        ciImage = out
+        let inputForRender = baseImage
+        return await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
+            renderQueue.async {
+                autoreleasepool {
+                    guard var ciImage = CIImage(image: inputForRender) else {
+                        continuation.resume(returning: nil)
+                        return
                     }
-                }
-            } else if !settings.useCoreMLRealESRGAN && settings.upscaleFactor > 1.0 {
-                let extent = ciImage.extent
-                let maxAllowedOutput: CGFloat = 6000
-                let targetMax = max(extent.width, extent.height) * settings.upscaleFactor
-                let effectiveScale = targetMax > maxAllowedOutput
-                    ? (maxAllowedOutput / max(extent.width, extent.height))
-                    : settings.upscaleFactor
 
-                if effectiveScale > 1.01 {
-                    let lanczos = CIFilter.lanczosScaleTransform()
-                    lanczos.inputImage = ciImage
-                    lanczos.scale = Float(effectiveScale)
-                    lanczos.aspectRatio = 1.0
-                    if let out = lanczos.outputImage {
-                        ciImage = out
+                    let orientation = Self.cgImagePropertyOrientation(from: inputForRender.imageOrientation)
+                    ciImage = ciImage.oriented(orientation)
+
+                    if let maxDim = maxPreviewDimension {
+                        let extent = ciImage.extent
+                        let currentMax = max(extent.width, extent.height)
+                        if currentMax > maxDim && currentMax > 0 {
+                            let scale = maxDim / currentMax
+                            let lanczos = CIFilter.lanczosScaleTransform()
+                            lanczos.inputImage = ciImage
+                            lanczos.scale = Float(scale)
+                            lanczos.aspectRatio = 1.0
+                            if let out = lanczos.outputImage {
+                                ciImage = out
+                            }
+                        }
+                    } else if !settings.useCoreMLRealESRGAN && settings.upscaleFactor > 1.0 {
+                        let extent = ciImage.extent
+                        let maxAllowedOutput: CGFloat = 6000
+                        let targetMax = max(extent.width, extent.height) * settings.upscaleFactor
+                        let effectiveScale = targetMax > maxAllowedOutput
+                            ? (maxAllowedOutput / max(extent.width, extent.height))
+                            : settings.upscaleFactor
+
+                        if effectiveScale > 1.01 {
+                            let lanczos = CIFilter.lanczosScaleTransform()
+                            lanczos.inputImage = ciImage
+                            lanczos.scale = Float(effectiveScale)
+                            lanczos.aspectRatio = 1.0
+                            if let out = lanczos.outputImage {
+                                ciImage = out
+                            }
+                        }
                     }
-                }
-            }
 
-            if settings.autoEnhance {
-                let filters = ciImage.autoAdjustmentFilters(options: [
-                    .enhance: true,
-                    .redEye: false
-                ])
-                for filter in filters {
-                    filter.setValue(ciImage, forKey: kCIInputImageKey)
-                    if let out = filter.outputImage {
-                        ciImage = out
+                    if settings.autoEnhance {
+                        let filters = ciImage.autoAdjustmentFilters(options: [
+                            .enhance: true,
+                            .redEye: false
+                        ])
+                        for filter in filters {
+                            filter.setValue(ciImage, forKey: kCIInputImageKey)
+                            if let out = filter.outputImage {
+                                ciImage = out
+                            }
+                        }
                     }
+
+                    if !settings.healingSpots.isEmpty {
+                        ciImage = Self.applyHealingSpots(settings.healingSpots, to: ciImage)
+                    }
+
+                    if settings.skinSmooth > 0.01 {
+                        ciImage = Self.applySkinSmoothing(amount: settings.skinSmooth, to: ciImage, context: self.context)
+                    }
+
+                    if settings.beauty > 0.01 {
+                        ciImage = Self.applyBeautyEnhancement(amount: settings.beauty, to: ciImage)
+                    }
+
+                    if settings.denoise > 0.01 {
+                        let nr = CIFilter.noiseReduction()
+                        nr.inputImage = ciImage
+                        nr.noiseLevel = Float(settings.denoise * 0.04)
+                        nr.sharpness = 0.4
+                        if let out = nr.outputImage {
+                            ciImage = out
+                        }
+                    }
+
+                    if abs(settings.brightness) > 0.005 || abs(settings.contrast - 1.0) > 0.005 || abs(settings.saturation - 1.0) > 0.005 {
+                        let colorControls = CIFilter.colorControls()
+                        colorControls.inputImage = ciImage
+                        colorControls.brightness = Float(settings.brightness)
+                        colorControls.contrast = Float(settings.contrast)
+                        colorControls.saturation = Float(settings.saturation)
+                        if let out = colorControls.outputImage {
+                            ciImage = out
+                        }
+                    }
+
+                    if settings.sharpness > 0.01 {
+                        let sharpen = CIFilter.sharpenLuminance()
+                        sharpen.inputImage = ciImage
+                        sharpen.sharpness = Float(settings.sharpness * 0.8)
+                        if let out = sharpen.outputImage {
+                            ciImage = out
+                        }
+
+                        let unsharp = CIFilter.unsharpMask()
+                        unsharp.inputImage = ciImage
+                        unsharp.radius = 1.8
+                        unsharp.intensity = Float(settings.sharpness * 0.45)
+                        if let out = unsharp.outputImage {
+                            ciImage = out
+                        }
+                    }
+
+                    guard let cgImage = self.context.createCGImage(ciImage, from: ciImage.extent) else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: UIImage(cgImage: cgImage, scale: 1.0, orientation: .up))
                 }
             }
-
-            // 1.5. Xóa mụn, nốt ruồi, vết dơ theo các điểm người dùng chạm
-            if !settings.healingSpots.isEmpty {
-                ciImage = Self.applyHealingSpots(settings.healingSpots, to: ciImage)
-            }
-
-            // 1.8. Làm mịn da chuyên sâu (chỉ làm mịn vùng da, giữ nguyên 100% độ nét mắt/môi/tóc/nền)
-            if settings.skinSmooth > 0.01 {
-                ciImage = Self.applySkinSmoothing(amount: settings.skinSmooth, to: ciImage, context: self.context)
-            }
-
-            // 1.9. Làm đẹp bức ảnh (sáng trong, cứu vùng tối mặt, tươi tắn, sắc nét chi tiết)
-            if settings.beauty > 0.01 {
-                ciImage = Self.applyBeautyEnhancement(amount: settings.beauty, to: ciImage)
-            }
-
-            if settings.denoise > 0.01 {
-                let nr = CIFilter.noiseReduction()
-                nr.inputImage = ciImage
-                nr.noiseLevel = Float(settings.denoise * 0.04)
-                nr.sharpness = 0.4
-                if let out = nr.outputImage {
-                    ciImage = out
-                }
-            }
-
-            if abs(settings.brightness) > 0.005 || abs(settings.contrast - 1.0) > 0.005 || abs(settings.saturation - 1.0) > 0.005 {
-                let colorControls = CIFilter.colorControls()
-                colorControls.inputImage = ciImage
-                colorControls.brightness = Float(settings.brightness)
-                colorControls.contrast = Float(settings.contrast)
-                colorControls.saturation = Float(settings.saturation)
-                if let out = colorControls.outputImage {
-                    ciImage = out
-                }
-            }
-
-            if settings.sharpness > 0.01 {
-                let sharpen = CIFilter.sharpenLuminance()
-                sharpen.inputImage = ciImage
-                sharpen.sharpness = Float(settings.sharpness * 0.8)
-                if let out = sharpen.outputImage {
-                    ciImage = out
-                }
-
-                let unsharp = CIFilter.unsharpMask()
-                unsharp.inputImage = ciImage
-                unsharp.radius = 1.8
-                unsharp.intensity = Float(settings.sharpness * 0.45)
-                if let out = unsharp.outputImage {
-                    ciImage = out
-                }
-            }
-
-            guard let cgImage = self.context.createCGImage(ciImage, from: ciImage.extent) else {
-                return nil
-            }
-            return UIImage(cgImage: cgImage, scale: 1.0, orientation: .up)
-        }.value
+        }
     }
 
     // MARK: - Xóa mụn / vết dơ & Làm đẹp mịn da (CoreImage GPU)
@@ -597,15 +621,65 @@ final class ImageEnhancer {
         return UIImage(cgImage: cropped, scale: 1.0, orientation: .up)
     }
 
-    private static func resizeIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    static func resizeIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let size = image.size
         let currentMax = max(size.width, size.height)
         guard currentMax > maxDimension, currentMax > 0 else { return image }
         let ratio = maxDimension / currentMax
         let newSize = CGSize(width: floor(size.width * ratio), height: floor(size.height * ratio))
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+
+    /// Kéo dài chân theo 3 vùng dọc: giữ nguyên tỷ lệ phần trên & dưới, chỉ kéo giãn vùng nằm trong khung chọn
+    static func applyLegStretch(_ config: LegStretchConfig, to image: UIImage) -> UIImage {
+        guard config.isActive else { return image }
+        let normalized = normalizedUpImage(image)
+        guard let cg = normalized.cgImage else { return image }
+
+        let w = CGFloat(cg.width)
+        let h = CGFloat(cg.height)
+        let topRatio = min(max(config.topY, 0.05), 0.90)
+        let bottomRatio = min(max(config.bottomY, topRatio + 0.05), 1.0)
+
+        let topH = floor(topRatio * h)
+        let midH = floor((bottomRatio - topRatio) * h)
+        let botH = max(0, h - topH - midH)
+        guard midH > 2 else { return normalized }
+
+        let stretchedMidH = floor(midH * CGFloat(1.0 + config.stretchAmount))
+        let newTotalH = topH + stretchedMidH + botH
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: newTotalH), format: format)
+
+        return renderer.image { ctx in
+            ctx.cgContext.interpolationQuality = .high
+
+            // 1. Phần trên (đầu, mặt, thân trên) giữ nguyên 100%
+            if topH > 0, let topCG = cg.cropping(to: CGRect(x: 0, y: 0, width: w, height: topH)) {
+                UIImage(cgImage: topCG, scale: 1.0, orientation: .up)
+                    .draw(in: CGRect(x: 0, y: 0, width: w, height: topH))
+            }
+
+            // 2. Phần chân trong khung chọn được kéo dãn xuống dưới
+            if let midCG = cg.cropping(to: CGRect(x: 0, y: topH, width: w, height: midH)) {
+                UIImage(cgImage: midCG, scale: 1.0, orientation: .up)
+                    .draw(in: CGRect(x: 0, y: topH, width: w, height: stretchedMidH))
+            }
+
+            // 3. Phần dưới khung (bàn chân, giày, nền đất) giữ nguyên 100%
+            if botH > 0, let botCG = cg.cropping(to: CGRect(x: 0, y: topH + midH, width: w, height: botH)) {
+                UIImage(cgImage: botCG, scale: 1.0, orientation: .up)
+                    .draw(in: CGRect(x: 0, y: topH + stretchedMidH, width: w, height: botH))
+            }
         }
     }
 
