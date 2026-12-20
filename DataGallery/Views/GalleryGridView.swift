@@ -116,92 +116,7 @@ struct GalleryGridView: View {
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(album != nil ? .inline : .automatic)
         .toolbar {
-            if let currentAlbum = album {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 6) {
-                        Text(currentAlbum.name)
-                            .font(.headline)
-                            .lineLimit(1)
-                        Button {
-                            showingAlbumInfo = true
-                        } label: {
-                            Image(systemName: "info.circle")
-                                .font(.subheadline)
-                                .foregroundColor(.blue)
-                        }
-                    }
-                }
-            }
-
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if !isSelecting {
-                    Menu {
-                        Picker("Số cột", selection: $columnCount) {
-                            Label("3 cột (Lớn)", systemImage: "square.grid.3x3").tag(3)
-                            Label("4 cột (Vừa)", systemImage: "square.grid.4x3.fill").tag(4)
-                            Label("5 cột (Nhỏ)", systemImage: "rectangle.grid.3x2").tag(5)
-                        }
-
-                        if let currentAlbum = album {
-                            Divider()
-                            Button {
-                                showingConvertPNGConfirm = true
-                            } label: {
-                                Label("Chuyển PNG → JPG (Xóa PNG)", systemImage: "photo.on.rectangle")
-                            }
-
-                            Button {
-                                Task {
-                                    if let zipURL = await dataManager.exportAlbumAsZip(currentAlbum) {
-                                        exportedZipURL = zipURL
-                                    }
-                                }
-                            } label: {
-                                Label("Export Album (.zip)", systemImage: "square.and.arrow.up")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-
-                    if !displayedItems.isEmpty {
-                        Button("Chọn") {
-                            isSelecting = true
-                            selectedURLs.removeAll()
-                        }
-                    }
-
-                    Button {
-                        showingPicker = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-
-                    Button {
-                        showingSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                } else {
-                    Button("Chọn tất cả") {
-                        selectedURLs = Set(displayedItems.map(\.url))
-                    }
-                    .disabled(selectedURLs.count == displayedItems.count)
-
-                    Button("Bỏ chọn") {
-                        selectedURLs.removeAll()
-                    }
-                    .disabled(selectedURLs.isEmpty)
-
-                    Button {
-                        isSelecting = false
-                        selectedURLs.removeAll()
-                    } label: {
-                        Text("Xong")
-                            .fontWeight(.semibold)
-                    }
-                }
-            }
+            galleryToolbarContent
         }
         .sheet(isPresented: $showingPicker) {
             MediaPicker { results in
@@ -362,6 +277,106 @@ struct GalleryGridView: View {
                 initialIndex: min(context.initialIndex, max(0, context.items.count - 1))
             )
             .environmentObject(dataManager)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var galleryToolbarContent: some ToolbarContent {
+        if let currentAlbum = album {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    Text(currentAlbum.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Button {
+                        showingAlbumInfo = true
+                    } label: {
+                        Image(systemName: "info.circle")
+                            .font(.subheadline)
+                            .foregroundColor(.blue)
+                    }
+                }
+            }
+        }
+
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            if !isSelecting {
+                trailingNormalButtons
+            } else {
+                trailingSelectionButtons
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var trailingNormalButtons: some View {
+        Menu {
+            Picker("Số cột", selection: $columnCount) {
+                Label("3 cột (Lớn)", systemImage: "square.grid.3x3").tag(3)
+                Label("4 cột (Vừa)", systemImage: "square.grid.4x3.fill").tag(4)
+                Label("5 cột (Nhỏ)", systemImage: "rectangle.grid.3x2").tag(5)
+            }
+
+            if let currentAlbum = album {
+                Divider()
+                Button {
+                    showingConvertPNGConfirm = true
+                } label: {
+                    Label("Chuyển PNG → JPG (Xóa PNG)", systemImage: "photo.on.rectangle")
+                }
+
+                Button {
+                    Task {
+                        if let zipURL = await dataManager.exportAlbumAsZip(currentAlbum) {
+                            exportedZipURL = zipURL
+                        }
+                    }
+                } label: {
+                    Label("Export Album (.zip)", systemImage: "square.and.arrow.up")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+
+        if !displayedItems.isEmpty {
+            Button("Chọn") {
+                isSelecting = true
+                selectedURLs.removeAll()
+            }
+        }
+
+        Button {
+            showingPicker = true
+        } label: {
+            Image(systemName: "plus")
+        }
+
+        Button {
+            showingSettings = true
+        } label: {
+            Image(systemName: "gearshape")
+        }
+    }
+
+    @ViewBuilder
+    private var trailingSelectionButtons: some View {
+        Button("Chọn tất cả") {
+            selectedURLs = Set(displayedItems.map(\.url))
+        }
+        .disabled(selectedURLs.count == displayedItems.count)
+
+        Button("Bỏ chọn") {
+            selectedURLs.removeAll()
+        }
+        .disabled(selectedURLs.isEmpty)
+
+        Button {
+            isSelecting = false
+            selectedURLs.removeAll()
+        } label: {
+            Text("Xong")
+                .fontWeight(.semibold)
         }
     }
 
