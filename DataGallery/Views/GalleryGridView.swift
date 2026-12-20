@@ -282,8 +282,8 @@ struct GalleryGridView: View {
 
     @ToolbarContentBuilder
     private var galleryToolbarContent: some ToolbarContent {
-        if let currentAlbum = album {
-            ToolbarItem(placement: .principal) {
+        ToolbarItem(placement: .principal) {
+            if let currentAlbum = album {
                 HStack(spacing: 6) {
                     Text(currentAlbum.name)
                         .font(.headline)
@@ -296,6 +296,9 @@ struct GalleryGridView: View {
                             .foregroundColor(.blue)
                     }
                 }
+            } else {
+                Text(navigationTitle)
+                    .font(.headline)
             }
         }
 
