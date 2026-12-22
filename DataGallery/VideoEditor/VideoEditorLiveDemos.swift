@@ -250,7 +250,7 @@ struct AnimatedEffectDemoView: View {
                 let angle = Double(i) * 0.26 + sin(t * 0.7) * 0.08
                 var p = Path()
                 p.move(to: .zero)
-                p.addLine(to: CGPoint(x: cos(angle) * w * 1.4, y: sin(angle) * h * 1.4))
+                p.addLine(to: CGPoint(x: CGFloat(Foundation.cos(angle)) * w * 1.4, y: CGFloat(Foundation.sin(angle)) * h * 1.4))
                 ctx.stroke(p, with: .color(.yellow.opacity(0.28)), lineWidth: 9)
             }
 

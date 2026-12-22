@@ -339,12 +339,40 @@ final class VideoEffectRenderer {
         let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
 
         let img = renderer.image { ctx in
-            let cg = ctx.cgContext
-            let w = renderSize.width
-            let h = renderSize.height
-            let alphaScale = CGFloat(opacity)
+            self.drawParticleEffect(
+                type: type,
+                in: ctx.cgContext,
+                renderSize: renderSize,
+                time: time,
+                intensity: intensity,
+                opacity: opacity
+            )
+        }
 
-            switch type {
+        if renderSize == size {
+            return img
+        }
+        let upFormat = UIGraphicsImageRendererFormat()
+        upFormat.scale = 1.0
+        upFormat.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: upFormat).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    private func drawParticleEffect(
+        type: VideoEffectType,
+        in cg: CGContext,
+        renderSize: CGSize,
+        time: Double,
+        intensity: Double,
+        opacity: Double
+    ) {
+        let w = renderSize.width
+        let h = renderSize.height
+        let alphaScale = CGFloat(opacity)
+
+        switch type {
             case .snow:
                 let count = Int(55 * intensity) + 15
                 for i in 0..<count {
@@ -503,16 +531,6 @@ final class VideoEffectRenderer {
             default:
                 break
             }
-        }
-
-        // Phóng lại đúng canvasSize nếu đã render ở tỷ lệ nhỏ hơn
-        if renderSize == size { return img }
-        let upFormat = UIGraphicsImageRendererFormat()
-        upFormat.scale = 1.0
-        upFormat.opaque = false
-        return UIGraphicsImageRenderer(size: size, format: upFormat).image { _ in
-            img.draw(in: CGRect(origin: .zero, size: size))
-        }
     }
 
     private func drawSoftRadialGlow(in cg: CGContext, center: CGPoint, radius: CGFloat, color: UIColor, alpha: CGFloat) {

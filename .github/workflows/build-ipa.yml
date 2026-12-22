@@ -31,7 +31,13 @@ jobs:
           python scripts/convert_realesrgan.py
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -sSL "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" -o /tmp/xcodegen.zip
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_bin
+            cd /tmp/xcodegen_bin/xcodegen && ./install.sh
+          fi
+          xcodegen --version
 
       - name: Generate Xcode project
         run: xcodegen generate
