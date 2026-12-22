@@ -361,10 +361,10 @@ struct VideoEditorView: View {
                     .frame(width: boxSize.width, height: boxSize.height)
                 }
 
-                if vm.isProcessingReverse {
+                if vm.isProcessingReverse || vm.isExtractingAudio {
                     VStack(spacing: 8) {
                         ProgressView().tint(.white)
-                        Text("Đang xử lý đảo ngược video...")
+                        Text(vm.isExtractingAudio ? "Đang trích xuất âm thanh..." : "Đang xử lý đảo ngược video...")
                             .font(.caption)
                             .foregroundColor(.white)
                     }
@@ -457,67 +457,154 @@ struct VideoEditorView: View {
         .padding(.vertical, 8)
     }
 
-    // MARK: - 4. Thanh công cụ 10 nút chỉnh sửa phía dưới
+    // MARK: - 4. Thanh công cụ ngữ cảnh phía dưới (tự hiện trực tiếp Phân chia, Tua ngược, Trích âm thanh, Sao chép khi chọn Video / Nhạc)
 
     private var bottomToolbar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                toolButton(title: "Sửa", icon: "scissors") {
-                    vm.pause()
-                    if let audioID = vm.selectedAudioClipID {
+                if let audioID = vm.selectedAudioClipID {
+                    // Thanh công cụ trực tiếp cho NHẠC / ÂM THANH
+                    toolButton(title: "Quay lại", icon: "chevron.left") {
+                        vm.clearAllSelections()
+                    }
+                    toolButton(title: "Phân chia", icon: "scissors", accent: true) {
+                        vm.pause()
+                        vm.splitAudioClipAtPlayhead(id: audioID)
+                    }
+                    toolButton(title: "Sao chép", icon: "plus.square.on.square") {
+                        vm.pause()
+                        vm.duplicateAudioClip(id: audioID)
+                    }
+                    toolButton(title: "Chỉnh nhạc", icon: "slider.horizontal.3") {
+                        vm.pause()
                         activeSheet = .audioEdit(audioID)
-                    } else if let effID = vm.selectedEffectClipID {
+                    }
+                    toolButton(title: "Thêm nhạc", icon: "music.note.list") {
+                        vm.pause()
+                        activeSheet = .audioLibrary
+                    }
+                    toolButton(title: "Xóa", icon: "trash") {
+                        vm.pause()
+                        vm.deleteAudioClip(id: audioID)
+                    }
+                } else if let effID = vm.selectedEffectClipID {
+                    // Thanh công cụ trực tiếp cho HIỆU ỨNG VFX
+                    toolButton(title: "Quay lại", icon: "chevron.left") {
+                        vm.clearAllSelections()
+                    }
+                    toolButton(title: "Chỉnh VFX", icon: "slider.horizontal.3", accent: true) {
+                        vm.pause()
                         activeSheet = .effectEdit(effID)
-                    } else if let txtID = vm.selectedTextClipID {
+                    }
+                    toolButton(title: "Sao chép", icon: "plus.square.on.square") {
+                        vm.pause()
+                        vm.duplicateEffectClip(id: effID)
+                    }
+                    toolButton(title: "VFX Library", icon: "sparkles") {
+                        vm.pause()
+                        activeSheet = .effectsLibrary
+                    }
+                    toolButton(title: "Xóa", icon: "trash") {
+                        vm.pause()
+                        vm.deleteEffectClip(id: effID)
+                    }
+                } else if let txtID = vm.selectedTextClipID {
+                    // Thanh công cụ trực tiếp cho VĂN BẢN
+                    toolButton(title: "Quay lại", icon: "chevron.left") {
+                        vm.clearAllSelections()
+                    }
+                    toolButton(title: "Sửa chữ", icon: "textformat", accent: true) {
+                        vm.pause()
                         activeSheet = .textEdit(txtID)
-                    } else {
+                    }
+                    toolButton(title: "Thêm chữ", icon: "plus.bubble") {
+                        vm.pause()
+                        let created = vm.addTextClip()
+                        activeSheet = .textEdit(created.id)
+                    }
+                    toolButton(title: "Xóa", icon: "trash") {
+                        vm.pause()
+                        vm.deleteTextClip(id: txtID)
+                    }
+                } else if vm.selectedVideoClipID != nil {
+                    // Thanh công cụ trực tiếp cho VIDEO / ẢNH (Phân chia, Tua ngược, Trích âm thanh, Sao chép hiển thị ngay ngoài!)
+                    toolButton(title: "Quay lại", icon: "chevron.left") {
+                        vm.clearAllSelections()
+                    }
+                    toolButton(title: "Phân chia", icon: "scissors", accent: true) {
+                        vm.pause()
+                        vm.splitSelectedVideoClipAtPlayhead()
+                    }
+                    toolButton(title: "Tua ngược", icon: "backward.frame.fill") {
+                        vm.pause()
+                        vm.toggleReverseSelectedVideoClip()
+                    }
+                    toolButton(title: "Trích âm", icon: "waveform.badge.plus") {
+                        vm.extractAudioFromSelectedVideoClip()
+                    }
+                    toolButton(title: "Sao chép", icon: "plus.square.on.square") {
+                        vm.pause()
+                        vm.duplicateSelectedVideoClip()
+                    }
+                    toolButton(title: "Tốc độ", icon: "speedometer") {
+                        vm.pause()
+                        activeSheet = .speed
+                    }
+                    toolButton(title: "Bộ lọc", icon: "camera.filters") {
+                        vm.pause()
+                        activeSheet = .colorFilter
+                    }
+                    toolButton(title: "Crop", icon: "crop.rotate") {
+                        vm.pause()
+                        activeSheet = .crop
+                    }
+                    toolButton(title: "Âm lượng", icon: "speaker.wave.2.fill") {
+                        vm.pause()
+                        activeSheet = .volume
+                    }
+                    toolButton(title: "Xóa", icon: "trash") {
+                        vm.pause()
+                        vm.deleteSelectedVideoClip()
+                    }
+                    toolButton(title: "Sửa thêm", icon: "ellipsis.circle") {
+                        vm.pause()
                         activeSheet = .clipEdit
                     }
-                }
-                toolButton(title: "Âm thanh", icon: "music.note") {
-                    vm.pause()
-                    activeSheet = .audioLibrary
-                }
-                toolButton(title: "Văn bản", icon: "textformat") {
-                    vm.pause()
-                    let created = vm.addTextClip()
-                    activeSheet = .textEdit(created.id)
-                }
-                toolButton(title: "Hiệu ứng", icon: "sparkles") {
-                    vm.pause()
-                    activeSheet = .effectsLibrary
-                }
-                toolButton(title: "Chuyển cảnh", icon: "square.2.layers.3d") {
-                    vm.pause()
-                    if vm.project.videoClips.count >= 2 {
-                        let idx = min(
-                            max(0, vm.project.videoClips.firstIndex(where: { $0.id == vm.selectedVideoClipID }) ?? 0),
-                            vm.project.videoClips.count - 2
-                        )
-                        activeSheet = .transition(idx)
-                    } else {
-                        vm.showBanner("Cần ít nhất 2 đoạn để thêm Chuyển cảnh")
+                } else {
+                    // Thanh công cụ CHÍNH (khi không chọn riêng track nào)
+                    toolButton(title: "VFX Library", icon: "sparkles", accent: true) {
+                        vm.pause()
+                        activeSheet = .effectsLibrary
                     }
-                }
-                toolButton(title: "Tốc độ", icon: "speedometer") {
-                    vm.pause()
-                    activeSheet = .speed
-                }
-                toolButton(title: "Bộ lọc", icon: "camera.filters") {
-                    vm.pause()
-                    activeSheet = .colorFilter
-                }
-                toolButton(title: "Crop", icon: "crop.rotate") {
-                    vm.pause()
-                    activeSheet = .crop
-                }
-                toolButton(title: "Âm lượng", icon: "speaker.wave.2.fill") {
-                    vm.pause()
-                    activeSheet = .volume
-                }
-                toolButton(title: "Xuất video", icon: "square.and.arrow.up.fill", accent: true) {
-                    vm.pause()
-                    activeSheet = .exportVideo
+                    toolButton(title: "Âm thanh", icon: "music.note") {
+                        vm.pause()
+                        activeSheet = .audioLibrary
+                    }
+                    toolButton(title: "Văn bản", icon: "textformat") {
+                        vm.pause()
+                        let created = vm.addTextClip()
+                        activeSheet = .textEdit(created.id)
+                    }
+                    toolButton(title: "Chuyển cảnh", icon: "square.2.layers.3d") {
+                        vm.pause()
+                        if vm.project.videoClips.count >= 2 {
+                            let idx = min(
+                                max(0, vm.project.videoClips.firstIndex(where: { $0.id == vm.selectedVideoClipID }) ?? 0),
+                                vm.project.videoClips.count - 2
+                            )
+                            activeSheet = .transition(idx)
+                        } else {
+                            vm.showBanner("Cần ít nhất 2 đoạn để thêm Chuyển cảnh")
+                        }
+                    }
+                    toolButton(title: "Sửa video", icon: "scissors") {
+                        vm.pause()
+                        activeSheet = .clipEdit
+                    }
+                    toolButton(title: "Xuất video", icon: "square.and.arrow.up.fill") {
+                        vm.pause()
+                        activeSheet = .exportVideo
+                    }
                 }
             }
             .padding(.horizontal, 12)

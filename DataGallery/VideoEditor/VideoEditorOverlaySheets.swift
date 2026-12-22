@@ -213,13 +213,14 @@ struct AudioEditSheet: View {
     }
 }
 
-// MARK: - 2. Thư viện Hiệu ứng phủ Track 3 (23 hiệu ứng có Thumbnail xem trước) & Chỉnh sửa Hiệu ứng
+// MARK: - 2. VFX Library (5 Chủ đề, 33 Hiệu ứng chuẩn TikTok/CapCut) & Bộ điều chỉnh 16 thông số VFX
 
 struct EffectsLibrarySheet: View {
     @ObservedObject var vm: VideoEditorViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedCategory: EffectCategory = .weather
+    @State private var selectedCategory: EffectCategory = .nature
+    @State private var previewingEffect: VideoEffectType = .rosePetals
     @State private var applyToWholeVideo: Bool = true
 
     private let cols = [
@@ -235,43 +236,114 @@ struct EffectsLibrarySheet: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                Picker("Nhóm hiệu ứng", selection: $selectedCategory) {
-                    ForEach(EffectCategory.allCases) { cat in
-                        Text(cat.rawValue).tag(cat)
+                // Khung xem trước trực tiếp lớn của hiệu ứng VFX đang chọn
+                VStack(spacing: 8) {
+                    ZStack(alignment: .bottomLeading) {
+                        AnimatedEffectDemoView(effect: previewingEffect)
+                            .frame(height: 138)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(previewingEffect.displayName)
+                                    .font(.headline.bold())
+                                    .foregroundColor(.white)
+                                Text(previewingEffect.vietnameseSubtitle)
+                                    .font(.caption)
+                                    .foregroundColor(.white.opacity(0.85))
+                            }
+                            Spacer()
+                            Button {
+                                vm.addEffect(previewingEffect, applyToWholeVideo: applyToWholeVideo)
+                                dismiss()
+                            } label: {
+                                Label("Thêm vào Timeline", systemImage: "plus.circle.fill")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.pink)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(10)
+                        .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
+
+                    Toggle("Áp dụng toàn bộ thời lượng video", isOn: $applyToWholeVideo)
+                        .font(.caption)
                 }
-                .pickerStyle(.segmented)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+                .background(Color(.secondarySystemBackground))
 
-                Toggle("Áp dụng toàn bộ thời lượng video", isOn: $applyToWholeVideo)
-                    .font(.subheadline)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                // Thanh 5 chủ đề VFX ngang
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(EffectCategory.allCases) { cat in
+                            let active = (selectedCategory == cat)
+                            let count = VideoEffectType.allCases.filter { $0.category == cat }.count
+                            Button {
+                                selectedCategory = cat
+                                if let first = VideoEffectType.allCases.first(where: { $0.category == cat }) {
+                                    previewingEffect = first
+                                }
+                            } label: {
+                                Text("\(cat.rawValue) (\(count))")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(active ? Color.pink : Color(.tertiarySystemFill))
+                                    .foregroundColor(active ? .white : .primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
 
+                // Lưới 3 cột các hiệu ứng VFX có demo động trực tiếp
                 ScrollView {
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(effectsInCategory) { eff in
+                            let isPicked = (previewingEffect == eff)
                             Button {
-                                vm.addEffect(eff, applyToWholeVideo: applyToWholeVideo)
-                                dismiss()
+                                if isPicked {
+                                    vm.addEffect(eff, applyToWholeVideo: applyToWholeVideo)
+                                    dismiss()
+                                } else {
+                                    previewingEffect = eff
+                                }
                             } label: {
-                                VStack(spacing: 6) {
+                                VStack(spacing: 4) {
                                     AnimatedEffectDemoView(effect: eff)
-                                        .frame(height: 82)
+                                        .frame(height: 78)
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
                                         .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .stroke(isPicked ? Color.pink : Color.white.opacity(0.15), lineWidth: isPicked ? 2.5 : 1)
+                                        )
+                                        .overlay(
                                             Image(systemName: eff.iconName)
-                                                .font(.caption)
+                                                .font(.caption2)
                                                 .foregroundColor(.white)
-                                                .padding(5)
-                                                .background(Color.black.opacity(0.45))
-                                                .clipShape(Circle()),
+                                                .padding(4)
+                                                .background(Color.black.opacity(0.5))
+                                                .clipShape(Circle())
+                                                .padding(4),
                                             alignment: .topTrailing
                                         )
                                     Text(eff.displayName)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundColor(.primary)
+                                        .font(.caption2.weight(isPicked ? .bold : .semibold))
+                                        .foregroundColor(isPicked ? .pink : .primary)
+                                        .lineLimit(1)
+                                    Text(eff.vietnameseSubtitle)
+                                        .font(.system(size: 9))
+                                        .foregroundColor(.secondary)
                                         .lineLimit(1)
                                 }
                             }
@@ -281,7 +353,7 @@ struct EffectsLibrarySheet: View {
                     .padding(12)
                 }
             }
-            .navigationTitle("Thư viện Hiệu ứng (23)")
+            .navigationTitle("VFX Library (33)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -304,53 +376,168 @@ struct EffectEditSheet: View {
 
     var body: some View {
         NavigationView {
-            Form {
+            VStack(spacing: 0) {
+                // Khung Xem Trước VFX Trực Tiếp ở trên cùng (cập nhật ngay khi kéo bất kỳ thanh trượt nào)
                 if let eff = eff {
-                    Section(header: Text("Hiệu ứng: \(eff.effectType.displayName)")) {
-                        sliderRow("Bắt đầu", String(format: "%.1fs", eff.startTime), Binding(
-                            get: { eff.startTime },
-                            set: { v in vm.updateEffectClip(id: eff.id) { $0.startTime = max(0, v) } }
-                        ), 0...max(1.0, vm.project.totalDuration))
+                    AnimatedEffectDemoView(effect: eff.effectType, customClip: eff)
+                        .frame(height: 120)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.systemGroupedBackground))
+                }
 
-                        sliderRow("Thời lượng", String(format: "%.1fs", eff.duration), Binding(
-                            get: { eff.duration },
-                            set: { v in vm.updateEffectClip(id: eff.id) { $0.duration = max(0.3, v) } }
-                        ), 0.3...max(3.0, vm.project.totalDuration))
+                Form {
+                    if let eff = eff {
+                        Section(header: Text("Quản lý lớp VFX: \(eff.effectType.displayName)")) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    vm.duplicateEffectClip(id: eff.id)
+                                } label: {
+                                    Label("Nhân bản", systemImage: "plus.square.on.square")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
 
-                        Button("Kéo dài hết toàn bộ video") {
-                            vm.updateEffectClip(id: eff.id) { c in
-                                c.startTime = 0
-                                c.duration = max(1.0, vm.project.totalDuration)
+                                Button {
+                                    vm.moveEffectClip(id: eff.id, direction: 1)
+                                } label: {
+                                    Label("Lên lớp", systemImage: "arrow.up")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+
+                                Button {
+                                    vm.moveEffectClip(id: eff.id, direction: -1)
+                                } label: {
+                                    Label("Xuống lớp", systemImage: "arrow.down")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
                             }
                         }
-                    }
 
-                    Section(header: Text("Thông số hiệu ứng")) {
-                        sliderRow("Cường độ", "\(Int(eff.intensity * 100))%", Binding(
-                            get: { eff.intensity },
-                            set: { v in vm.updateEffectClip(id: eff.id) { $0.intensity = v } }
-                        ), 0.1...1.0)
+                        Section(header: Text("Mật độ, Kích thước & Vật lý hạt (Particle Physics)")) {
+                            sliderRow("Mật độ hạt (Density)", "\(Int(eff.intensity * 100))%", Binding(
+                                get: { eff.intensity },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.intensity = v } }
+                            ), 0.1...2.0)
 
-                        sliderRow("Tốc độ chuyển động", String(format: "%.2fx", eff.speed), Binding(
-                            get: { eff.speed },
-                            set: { v in vm.updateEffectClip(id: eff.id) { $0.speed = v } }
-                        ), 0.25...2.5)
+                            sliderRow("Kích thước hạt (Size)", String(format: "%.2fx", eff.particleSize), Binding(
+                                get: { eff.particleSize },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.particleSize = v } }
+                            ), 0.4...2.5)
 
-                        sliderRow("Độ trong suốt (Opacity)", "\(Int(eff.opacity * 100))%", Binding(
-                            get: { eff.opacity },
-                            set: { v in vm.updateEffectClip(id: eff.id) { $0.opacity = v } }
-                        ), 0.1...1.0)
-                    }
+                            sliderRow("Tốc độ (Speed)", String(format: "%.2fx", eff.speed), Binding(
+                                get: { eff.speed },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.speed = v } }
+                            ), 0.2...3.0)
 
-                    Section {
-                        Button("Xóa hiệu ứng này", role: .destructive) {
-                            vm.deleteEffectClip(id: eff.id)
-                            dismiss()
+                            sliderRow("Hướng gió (Wind)", String(format: "%+.2f", eff.windDirection), Binding(
+                                get: { eff.windDirection },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.windDirection = v } }
+                            ), -1.0...1.0)
+
+                            sliderRow("Xoay & Lật 3D (Rotation)", String(format: "%.2fx", eff.rotationSpeed), Binding(
+                                get: { eff.rotationSpeed },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.rotationSpeed = v } }
+                            ), 0.0...3.0)
+
+                            sliderRow("Trọng lực (Gravity)", String(format: "%+.2f", eff.gravity), Binding(
+                                get: { eff.gravity },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.gravity = v } }
+                            ), -1.0...2.0)
+
+                            sliderRow("Ngẫu nhiên (Randomness)", "\(Int(eff.randomness * 100))%", Binding(
+                                get: { eff.randomness },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.randomness = v } }
+                            ), 0.0...1.0)
+
+                            Picker("Vị trí sinh hạt (Spawn)", selection: Binding(
+                                get: { eff.spawnPosition },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.spawnPosition = v } }
+                            )) {
+                                ForEach(VFXSpawnPosition.allCases) { pos in
+                                    Text(pos.rawValue).tag(pos)
+                                }
+                            }
+                        }
+
+                        Section(header: Text("Chiều sâu 3D, Ánh sáng & Hậu kỳ GPU")) {
+                            sliderRow("Độ trong suốt (Opacity)", "\(Int(eff.opacity * 100))%", Binding(
+                                get: { eff.opacity },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.opacity = v } }
+                            ), 0.1...1.0)
+
+                            sliderRow("Chiều sâu 3D (Depth)", "\(Int(eff.depth * 100))%", Binding(
+                                get: { eff.depth },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.depth = v } }
+                            ), 0.0...1.0)
+
+                            sliderRow("Phát sáng (Glow / Bloom)", "\(Int(eff.glow * 100))%", Binding(
+                                get: { eff.glow },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.glow = v } }
+                            ), 0.0...1.0)
+
+                            sliderRow("Làm mờ mềm (Soft Blur)", "\(Int(eff.blur * 100))%", Binding(
+                                get: { eff.blur },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.blur = v } }
+                            ), 0.0...1.0)
+
+                            sliderRow("Nhòe chuyển động (Motion Blur)", "\(Int(eff.motionBlur * 100))%", Binding(
+                                get: { eff.motionBlur },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.motionBlur = v } }
+                            ), 0.0...1.0)
+                        }
+
+                        Section(header: Text("Thời lượng, Lặp & Fade In / Out")) {
+                            sliderRow("Bắt đầu", String(format: "%.1fs", eff.startTime), Binding(
+                                get: { eff.startTime },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.startTime = max(0, v) } }
+                            ), 0...max(1.0, vm.project.totalDuration))
+
+                            sliderRow("Thời lượng (Duration)", String(format: "%.1fs", eff.duration), Binding(
+                                get: { eff.duration },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.duration = max(0.3, v) } }
+                            ), 0.3...max(4.0, vm.project.totalDuration))
+
+                            Toggle("Lặp mượt liên tục (Loop)", isOn: Binding(
+                                get: { eff.isLooping },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.isLooping = v } }
+                            ))
+
+                            sliderRow("Mờ vào (Fade In)", String(format: "%.1fs", eff.fadeIn), Binding(
+                                get: { eff.fadeIn },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.fadeIn = v } }
+                            ), 0.0...3.0)
+
+                            sliderRow("Mờ ra (Fade Out)", String(format: "%.1fs", eff.fadeOut), Binding(
+                                get: { eff.fadeOut },
+                                set: { v in vm.updateEffectClip(id: eff.id) { $0.fadeOut = v } }
+                            ), 0.0...3.0)
+
+                            Button("Kéo dài hết toàn bộ video") {
+                                vm.updateEffectClip(id: eff.id) { c in
+                                    c.startTime = 0
+                                    c.duration = max(1.0, vm.project.totalDuration)
+                                }
+                            }
+                        }
+
+                        Section {
+                            Button("Xóa lớp VFX này", role: .destructive) {
+                                vm.deleteEffectClip(id: eff.id)
+                                dismiss()
+                            }
                         }
                     }
                 }
             }
-            .navigationTitle("Chỉnh Hiệu ứng")
+            .navigationTitle("Chỉnh VFX (16 thông số)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

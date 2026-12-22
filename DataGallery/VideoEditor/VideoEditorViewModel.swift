@@ -11,6 +11,7 @@ final class VideoEditorViewModel: ObservableObject {
     @Published var previewImage: UIImage? = nil
     @Published var pixelsPerSecond: CGFloat = 56.0
     @Published var isProcessingReverse: Bool = false
+    @Published var isExtractingAudio: Bool = false
     @Published var statusBanner: String? = nil
 
     // Lựa chọn hiện tại trên Timeline
@@ -621,10 +622,116 @@ final class VideoEditorViewModel: ObservableObject {
         commitMutation { proj in
             proj.audioClips.removeAll { $0.id == id }
         }
-        if selectedAudioClipID == id { selectedAudioClipID = project.audioClips.first?.id }
+        if selectedAudioClipID == id { selectedAudioClipID = nil }
     }
 
-    // MARK: - Track 3: Hiệu ứng
+    func duplicateAudioClip(id: UUID) {
+        guard let clip = project.audioClips.first(where: { $0.id == id }) else { return }
+        var copy = clip
+        copy.id = UUID()
+        copy.startTime = clip.endTime
+        commitMutation { proj in
+            proj.audioClips.append(copy)
+        }
+        selectedAudioClipID = copy.id
+        showBanner("Đã sao chép đoạn âm thanh")
+    }
+
+    /// Trích xuất âm thanh thật (.m4a) từ đoạn Video đang chọn, tắt âm gốc của đoạn video đó và chèn ngay vào Track Âm thanh
+    func extractAudioFromSelectedVideoClip() {
+        guard let clip = selectedVideoClip, clip.mediaKind == .video else {
+            showBanner("Chỉ trích xuất âm thanh được từ đoạn Video")
+            return
+        }
+        guard !isExtractingAudio else { return }
+        pause()
+        isExtractingAudio = true
+
+        let placements = project.computedVideoClipRanges()
+        let clipStartOnTimeline = placements.first(where: { $0.clip.id == clip.id })?.start ?? 0.0
+        let sourceURL = VideoProjectStore.resolveURL(for: clip.relativePath)
+        let trimStart = clip.trimStart
+        let trimEnd = clip.trimEnd
+        let clipID = clip.id
+        let baseName = sourceURL.deletingPathExtension().lastPathComponent
+
+        Task {
+            do {
+                let asset = AVURLAsset(url: sourceURL)
+                guard let audioTrack = (try? await asset.loadTracks(withMediaType: .audio))?.first else {
+                    isExtractingAudio = false
+                    showBanner("Video này không có rãnh âm thanh để trích xuất")
+                    return
+                }
+
+                let comp = AVMutableComposition()
+                guard let compAudio = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    isExtractingAudio = false
+                    showBanner("Không thể tạo track âm thanh")
+                    return
+                }
+
+                let startCM = CMTime(seconds: trimStart, preferredTimescale: 600)
+                let durCM = CMTime(seconds: max(0.2, trimEnd - trimStart), preferredTimescale: 600)
+                try compAudio.insertTimeRange(CMTimeRange(start: startCM, duration: durCM), of: audioTrack, at: .zero)
+
+                DataManager.shared.ensureDataDirectoryExists()
+                let stamp = Int(Date().timeIntervalSince1970)
+                let outName = "trich_\(baseName)_\(stamp).m4a"
+                let outURL = DataManager.shared.musicDirectoryURL.appendingPathComponent(outName)
+                try? FileManager.default.removeItem(at: outURL)
+
+                guard let exporter = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetAppleM4A) else {
+                    isExtractingAudio = false
+                    showBanner("Không khởi tạo được bộ xuất M4A")
+                    return
+                }
+                exporter.outputURL = outURL
+                exporter.outputFileType = .m4a
+
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    exporter.exportAsynchronously { cont.resume() }
+                }
+
+                guard exporter.status == .completed else {
+                    isExtractingAudio = false
+                    showBanner("Lỗi trích xuất âm thanh: \(exporter.error?.localizedDescription ?? "Không xác định")")
+                    return
+                }
+
+                DataManager.shared.reloadData()
+                let nextTrack = project.audioClips.isEmpty ? 0 : (project.audioClips.map(\.trackIndex).max() ?? 0)
+                let audioClip = await VideoProjectStore.makeAudioClip(
+                    from: outURL,
+                    startTime: clipStartOnTimeline,
+                    trackIndex: nextTrack
+                )
+
+                commitMutation { proj in
+                    if let idx = proj.videoClips.firstIndex(where: { $0.id == clipID }) {
+                        proj.videoClips[idx].isMuted = true
+                    }
+                    proj.audioClips.append(audioClip)
+                }
+                selectedVideoClipID = nil
+                selectedAudioClipID = audioClip.id
+                isExtractingAudio = false
+                showBanner("✓ Đã trích xuất âm thanh sang Track Nhạc")
+            } catch {
+                isExtractingAudio = false
+                showBanner("Lỗi trích âm thanh: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func clearAllSelections() {
+        selectedVideoClipID = nil
+        selectedAudioClipID = nil
+        selectedEffectClipID = nil
+        selectedTextClipID = nil
+    }
+
+    // MARK: - Track 3: Hiệu ứng VFX
 
     func addEffect(_ type: VideoEffectType, applyToWholeVideo: Bool) {
         let total = max(3.0, project.totalDuration)
@@ -635,7 +742,32 @@ final class VideoEditorViewModel: ObservableObject {
             proj.effectClips.append(clip)
         }
         selectedEffectClipID = clip.id
-        showBanner("Đã thêm hiệu ứng: \(type.displayName)")
+        selectedVideoClipID = nil
+        selectedAudioClipID = nil
+        selectedTextClipID = nil
+        showBanner("Đã thêm VFX: \(type.displayName)")
+    }
+
+    func duplicateEffectClip(id: UUID) {
+        guard let clip = project.effectClips.first(where: { $0.id == id }) else { return }
+        var copy = clip
+        copy.id = UUID()
+        copy.startTime = min(max(0, project.totalDuration - 1.0), clip.startTime + 0.5)
+        commitMutation { proj in
+            proj.effectClips.append(copy)
+        }
+        selectedEffectClipID = copy.id
+        showBanner("Đã nhân bản lớp VFX")
+    }
+
+    func moveEffectClip(id: UUID, direction: Int) {
+        guard let idx = project.effectClips.firstIndex(where: { $0.id == id }) else { return }
+        let target = idx + direction
+        guard target >= 0 && target < project.effectClips.count else { return }
+        commitMutation { proj in
+            proj.effectClips.swapAt(idx, target)
+        }
+        showBanner(direction > 0 ? "Đã đưa lớp VFX lên trên" : "Đã đưa lớp VFX xuống dưới")
     }
 
     func updateEffectClip(id: UUID, _ update: (inout EffectTimelineClip) -> Void) {
@@ -650,7 +782,7 @@ final class VideoEditorViewModel: ObservableObject {
         commitMutation { proj in
             proj.effectClips.removeAll { $0.id == id }
         }
-        if selectedEffectClipID == id { selectedEffectClipID = project.effectClips.first?.id }
+        if selectedEffectClipID == id { selectedEffectClipID = nil }
     }
 
     // MARK: - Track 4: Văn bản

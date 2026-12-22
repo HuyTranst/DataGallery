@@ -20,8 +20,16 @@ enum VideoAspectRatio: String, Codable, CaseIterable, Identifiable {
     }
 
     func pixelSize(resolution: ExportResolution) -> CGSize {
-        let shortSide: CGFloat = (resolution == .p1080) ? 1080 : 720
-        let longSide: CGFloat = (resolution == .p1080) ? 1920 : 1280
+        let shortSide: CGFloat
+        let longSide: CGFloat
+        switch resolution {
+        case .p720:
+            shortSide = 720; longSide = 1280
+        case .p1080:
+            shortSide = 1080; longSide = 1920
+        case .p4K:
+            shortSide = 2160; longSide = 3840
+        }
         switch self {
         case .portrait9x16: return CGSize(width: shortSide, height: longSide)
         case .landscape16x9: return CGSize(width: longSide, height: shortSide)
@@ -33,6 +41,7 @@ enum VideoAspectRatio: String, Codable, CaseIterable, Identifiable {
 enum ExportResolution: String, Codable, CaseIterable, Identifiable {
     case p720 = "720p"
     case p1080 = "1080p"
+    case p4K = "4K"
     var id: String { rawValue }
 }
 
@@ -50,6 +59,9 @@ enum ExportQuality: String, Codable, CaseIterable, Identifiable {
         case (.p1080, .economy): return 5_000_000
         case (.p1080, .standard): return 8_500_000
         case (.p1080, .high): return 14_000_000
+        case (.p4K, .economy): return 18_000_000
+        case (.p4K, .standard): return 28_000_000
+        case (.p4K, .high): return 42_000_000
         }
     }
 }
@@ -165,106 +177,208 @@ struct ClipTransition: Codable, Equatable {
     var intensity: Double = 1.0    // 0.1 ... 1.0
 }
 
-// MARK: - Hiệu ứng hình ảnh (Track 3)
+// MARK: - Thư viện VFX Particle Engine (Track 3 - 5 Chủ đề, 33 Hiệu ứng chuẩn TikTok/CapCut)
 
 enum EffectCategory: String, CaseIterable, Identifiable {
-    case weather = "Thời tiết"
     case nature = "Thiên nhiên"
+    case romantic = "Lãng mạn"
+    case magic = "Phép thuật"
     case cinematic = "Điện ảnh"
+    case weather = "Thời tiết"
+    var id: String { rawValue }
+}
+
+enum VFXSpawnPosition: String, Codable, CaseIterable, Identifiable {
+    case fullScreen = "Toàn màn hình"
+    case top = "Từ trên xuống"
+    case bottom = "Từ dưới lên"
+    case center = "Tỏa từ giữa"
+    case left = "Từ trái sang"
+    case right = "Từ phải sang"
     var id: String { rawValue }
 }
 
 enum VideoEffectType: String, Codable, CaseIterable, Identifiable {
-    // Thời tiết
-    case snow = "snow"
-    case rain = "rain"
-    case drizzle = "drizzle"
-    case fog = "fog"
-    case smoke = "smoke"
-    case sunbeams = "sunbeams"
-    case sunlight = "sunlight"
-    case lightning = "lightning"
-    // Thiên nhiên
-    case fallingLeaves = "falling_leaves"
-    case fallingPetals = "falling_petals"
-    case flyingPetals = "flying_petals"
-    case bubbles = "bubbles"
-    case lightDust = "light_dust"
+    // 1. Nature (10)
+    case flyingSnow = "flying_snow"
+    case realisticSnowfall = "realistic_snowfall"
+    case snowstorm = "snowstorm"
+    case rosePetals = "rose_petals"
+    case sakuraPetals = "sakura_petals"
+    case autumnLeaves = "autumn_leaves"
+    case fallingFlowers = "falling_flowers"
+    case flyingFeathers = "flying_feathers"
+    case butterflies = "butterflies"
     case fireflies = "fireflies"
-    case sparkles = "sparkles"
-    // Điện ảnh
+
+    // 2. Romantic (5)
+    case floatingHearts = "floating_hearts"
+    case heartShower = "heart_shower"
+    case roseShower = "rose_shower"
+    case pinkGlow = "pink_glow"
+    case dreamyParticles = "dreamy_particles"
+
+    // 3. Magic (6)
+    case fairyDust = "fairy_dust"
+    case goldenDust = "golden_dust"
+    case magicSparkles = "magic_sparkles"
+    case magicalAura = "magical_aura"
+    case glowingStars = "glowing_stars"
+    case lightTrails = "light_trails"
+
+    // 4. Cinematic (7)
+    case floatingDust = "floating_dust"
+    case volumetricLight = "volumetric_light"
     case lensFlare = "lens_flare"
-    case lightLeak = "light_leak"
-    case bokeh = "bokeh"
-    case filmGrain = "film_grain"
-    case vintage = "vintage"
-    case glow = "glow"
-    case blur = "blur"
-    case vignette = "vignette"
+    case goldenBokeh = "golden_bokeh"
+    case smoke = "smoke"
+    case fog = "fog"
+    case lightLeaks = "light_leaks"
+
+    // 5. Weather (5)
+    case rain = "rain"
+    case heavyRain = "heavy_rain"
+    case snow = "snow"
+    case wind = "wind"
+    case lightning = "lightning"
 
     var id: String { rawValue }
 
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "realistic_snowfall"
+        if let direct = VideoEffectType(rawValue: raw) {
+            self = direct
+            return
+        }
+        // Tương thích ngược với các dự án đã lưu trước đây
+        switch raw {
+        case "falling_leaves": self = .autumnLeaves
+        case "falling_petals": self = .rosePetals
+        case "flying_petals": self = .sakuraPetals
+        case "drizzle": self = .rain
+        case "sunbeams", "sunlight": self = .volumetricLight
+        case "bubbles", "dreamy": self = .dreamyParticles
+        case "light_dust": self = .floatingDust
+        case "sparkles": self = .magicSparkles
+        case "light_leak": self = .lightLeaks
+        case "bokeh": self = .goldenBokeh
+        case "glow": self = .pinkGlow
+        default: self = .realisticSnowfall
+        }
+    }
+
     var category: EffectCategory {
         switch self {
-        case .snow, .rain, .drizzle, .fog, .smoke, .sunbeams, .sunlight, .lightning: return .weather
-        case .fallingLeaves, .fallingPetals, .flyingPetals, .bubbles, .lightDust, .fireflies, .sparkles: return .nature
-        case .lensFlare, .lightLeak, .bokeh, .filmGrain, .vintage, .glow, .blur, .vignette: return .cinematic
+        case .flyingSnow, .realisticSnowfall, .snowstorm, .rosePetals, .sakuraPetals,
+             .autumnLeaves, .fallingFlowers, .flyingFeathers, .butterflies, .fireflies:
+            return .nature
+        case .floatingHearts, .heartShower, .roseShower, .pinkGlow, .dreamyParticles:
+            return .romantic
+        case .fairyDust, .goldenDust, .magicSparkles, .magicalAura, .glowingStars, .lightTrails:
+            return .magic
+        case .floatingDust, .volumetricLight, .lensFlare, .goldenBokeh, .smoke, .fog, .lightLeaks:
+            return .cinematic
+        case .rain, .heavyRain, .snow, .wind, .lightning:
+            return .weather
         }
     }
 
     var displayName: String {
         switch self {
-        case .snow: return "Tuyết rơi"
-        case .rain: return "Mưa rơi"
-        case .drizzle: return "Mưa phùn"
-        case .fog: return "Sương mù"
-        case .smoke: return "Sương khói"
-        case .sunbeams: return "Tia nắng"
-        case .sunlight: return "Ánh sáng mặt trời"
-        case .lightning: return "Sấm chớp"
-        case .fallingLeaves: return "Lá cây rơi"
-        case .fallingPetals: return "Cánh hoa rơi"
-        case .flyingPetals: return "Cánh hoa bay"
-        case .bubbles: return "Bong bóng"
-        case .lightDust: return "Bụi sáng"
-        case .fireflies: return "Đom đóm"
-        case .sparkles: return "Sao lấp lánh"
-        case .lensFlare: return "Ánh sáng lóe"
-        case .lightLeak: return "Light Leak"
-        case .bokeh: return "Bokeh"
-        case .filmGrain: return "Film Grain"
-        case .vintage: return "Vintage"
-        case .glow: return "Glow"
-        case .blur: return "Blur"
-        case .vignette: return "Vignette"
+        case .flyingSnow: return "Flying Snow"
+        case .realisticSnowfall: return "Realistic Snowfall"
+        case .snowstorm: return "Snowstorm"
+        case .rosePetals: return "Rose Petals"
+        case .sakuraPetals: return "Sakura Petals"
+        case .autumnLeaves: return "Autumn Leaves"
+        case .fallingFlowers: return "Falling Flowers"
+        case .flyingFeathers: return "Flying Feathers"
+        case .butterflies: return "Butterflies"
+        case .fireflies: return "Fireflies"
+        case .floatingHearts: return "Floating Hearts"
+        case .heartShower: return "Heart Shower"
+        case .roseShower: return "Rose Shower"
+        case .pinkGlow: return "Pink Glow"
+        case .dreamyParticles: return "Dreamy Particles"
+        case .fairyDust: return "Fairy Dust"
+        case .goldenDust: return "Golden Dust"
+        case .magicSparkles: return "Magic Sparkles"
+        case .magicalAura: return "Magical Aura"
+        case .glowingStars: return "Glowing Stars"
+        case .lightTrails: return "Light Trails"
+        case .floatingDust: return "Floating Dust"
+        case .volumetricLight: return "Volumetric Light"
+        case .lensFlare: return "Lens Flare"
+        case .goldenBokeh: return "Golden Bokeh"
+        case .smoke: return "Smoke"
+        case .fog: return "Fog"
+        case .lightLeaks: return "Light Leaks"
+        case .rain: return "Rain"
+        case .heavyRain: return "Heavy Rain"
+        case .snow: return "Snow"
+        case .wind: return "Wind"
+        case .lightning: return "Lightning"
+        }
+    }
+
+    var vietnameseSubtitle: String {
+        switch self {
+        case .flyingSnow: return "Tuyết bay theo gió"
+        case .realisticSnowfall: return "Tuyết rơi 3D chân thực"
+        case .snowstorm: return "Bão tuyết mạnh"
+        case .rosePetals: return "Cánh hoa hồng 3D"
+        case .sakuraPetals: return "Cánh hoa anh đào"
+        case .autumnLeaves: return "Lá thu rơi lượn"
+        case .fallingFlowers: return "Hoa rơi đa sắc"
+        case .flyingFeathers: return "Lông vũ bay nhẹ"
+        case .butterflies: return "Bướm vỗ cánh 3D"
+        case .fireflies: return "Đom đóm lập lòe"
+        case .floatingHearts: return "Trái tim bay lơ lửng"
+        case .heartShower: return "Mưa trái tim"
+        case .roseShower: return "Mưa hoa hồng"
+        case .pinkGlow: return "Ánh hồng mơ màng"
+        case .dreamyParticles: return "Hạt mơ màng sâu"
+        case .fairyDust: return "Bụi tiên lấp lánh"
+        case .goldenDust: return "Bụi vàng kim"
+        case .magicSparkles: return "Sao phép thuật"
+        case .magicalAura: return "Hào quang phép thuật"
+        case .glowingStars: return "Sao phát sáng"
+        case .lightTrails: return "Vệt sáng chuyển động"
+        case .floatingDust: return "Bụi điện ảnh"
+        case .volumetricLight: return "Luồng sáng thể tích"
+        case .lensFlare: return "Ánh sáng lóe ống kính"
+        case .goldenBokeh: return "Bokeh vàng đa tầng"
+        case .smoke: return "Khói điện ảnh"
+        case .fog: return "Sương mù dày"
+        case .lightLeaks: return "Vệt cháy sáng phim"
+        case .rain: return "Mưa rơi tự nhiên"
+        case .heavyRain: return "Mưa rào nặng hạt"
+        case .snow: return "Tuyết rơi nhẹ"
+        case .wind: return "Luồng gió cuốn"
+        case .lightning: return "Sấm chớp phân nhánh"
         }
     }
 
     var iconName: String {
         switch self {
-        case .snow: return "snowflake"
-        case .rain: return "cloud.rain.fill"
-        case .drizzle: return "cloud.drizzle.fill"
-        case .fog: return "cloud.fog.fill"
+        case .flyingSnow, .realisticSnowfall, .snowstorm, .snow: return "snowflake"
+        case .rosePetals, .sakuraPetals, .fallingFlowers, .roseShower: return "camera.macro"
+        case .autumnLeaves: return "leaf.fill"
+        case .flyingFeathers, .wind: return "wind"
+        case .butterflies: return "ladybug.fill"
+        case .fireflies, .fairyDust, .goldenDust, .magicSparkles: return "sparkles"
+        case .floatingHearts, .heartShower: return "heart.fill"
+        case .pinkGlow, .dreamyParticles, .magicalAura: return "sun.haze.fill"
+        case .glowingStars: return "star.fill"
+        case .lightTrails, .lightLeaks: return "flame.fill"
+        case .floatingDust: return "sparkle"
+        case .volumetricLight, .lensFlare: return "sun.max.fill"
+        case .goldenBokeh: return "circle.hexagongrid.fill"
         case .smoke: return "smoke.fill"
-        case .sunbeams: return "sun.max.fill"
-        case .sunlight: return "rays"
+        case .fog: return "cloud.fog.fill"
+        case .rain: return "cloud.rain.fill"
+        case .heavyRain: return "cloud.heavyrain.fill"
         case .lightning: return "bolt.fill"
-        case .fallingLeaves: return "leaf.fill"
-        case .fallingPetals: return "camera.macro"
-        case .flyingPetals: return "wind"
-        case .bubbles: return "bubbles.and.sparkles.fill"
-        case .lightDust: return "sparkle"
-        case .fireflies: return "star.fill"
-        case .sparkles: return "sparkles"
-        case .lensFlare: return "sun.haze.fill"
-        case .lightLeak: return "flame.fill"
-        case .bokeh: return "circle.hexagongrid.fill"
-        case .filmGrain: return "film"
-        case .vintage: return "camera.filters"
-        case .glow: return "light.max"
-        case .blur: return "drop.halffull"
-        case .vignette: return "circle.inset.filled"
         }
     }
 }
@@ -358,18 +472,101 @@ struct AudioTimelineClip: Identifiable, Codable, Equatable {
     }
 }
 
-// MARK: - Track 3: Hiệu ứng phủ
+// MARK: - Track 3: Hiệu ứng VFX Particle Engine (16 tham số vật lý & hiển thị chuyên sâu)
 
 struct EffectTimelineClip: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var effectType: VideoEffectType
     var startTime: Double = 0.0
     var duration: Double = 4.0
-    var intensity: Double = 0.7  // 0.1 ... 1.0
-    var speed: Double = 1.0      // 0.25 ... 2.5
-    var opacity: Double = 0.85   // 0.1 ... 1.0
+
+    // 16 thông số điều chỉnh VFX chuyên nghiệp
+    var intensity: Double = 0.85       // Particle Density (0.1 ... 2.0)
+    var particleSize: Double = 1.0     // Particle Size (0.4 ... 2.5)
+    var speed: Double = 1.0            // Speed (0.2 ... 3.0)
+    var windDirection: Double = 0.15   // Wind (-1.0 trái ... +1.0 phải)
+    var rotationSpeed: Double = 1.0    // Rotation (0.0 ... 3.0)
+    var gravity: Double = 1.0          // Gravity (-1.0 bay lên ... +2.0 rơi nhanh)
+    var opacity: Double = 0.92         // Opacity (0.1 ... 1.0)
+    var blur: Double = 0.15            // Soft Depth Blur (0.0 ... 1.0)
+    var glow: Double = 0.35            // Additive Glow / Bloom (0.0 ... 1.0)
+    var motionBlur: Double = 0.25      // Motion Blur Trail (0.0 ... 1.0)
+    var depth: Double = 0.80           // 3D Depth foreground/background (0.0 ... 1.0)
+    var spawnPosition: VFXSpawnPosition = .fullScreen
+    var randomness: Double = 0.70      // Turbulence & Randomness (0.0 ... 1.0)
+    var isLooping: Bool = true         // Loop mượt liên tục
+    var fadeIn: Double = 0.4           // Fade In (0.0 ... 3.0s)
+    var fadeOut: Double = 0.4          // Fade Out (0.0 ... 3.0s)
 
     var endTime: Double { startTime + max(0.2, duration) }
+
+    init(
+        id: UUID = UUID(),
+        effectType: VideoEffectType,
+        startTime: Double = 0.0,
+        duration: Double = 4.0,
+        intensity: Double = 0.85,
+        particleSize: Double = 1.0,
+        speed: Double = 1.0,
+        windDirection: Double = 0.15,
+        rotationSpeed: Double = 1.0,
+        gravity: Double = 1.0,
+        opacity: Double = 0.92,
+        blur: Double = 0.15,
+        glow: Double = 0.35,
+        motionBlur: Double = 0.25,
+        depth: Double = 0.80,
+        spawnPosition: VFXSpawnPosition = .fullScreen,
+        randomness: Double = 0.70,
+        isLooping: Bool = true,
+        fadeIn: Double = 0.4,
+        fadeOut: Double = 0.4
+    ) {
+        self.id = id
+        self.effectType = effectType
+        self.startTime = startTime
+        self.duration = duration
+        self.intensity = intensity
+        self.particleSize = particleSize
+        self.speed = speed
+        self.windDirection = windDirection
+        self.rotationSpeed = rotationSpeed
+        self.gravity = gravity
+        self.opacity = opacity
+        self.blur = blur
+        self.glow = glow
+        self.motionBlur = motionBlur
+        self.depth = depth
+        self.spawnPosition = spawnPosition
+        self.randomness = randomness
+        self.isLooping = isLooping
+        self.fadeIn = fadeIn
+        self.fadeOut = fadeOut
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        effectType = try c.decodeIfPresent(VideoEffectType.self, forKey: .effectType) ?? .realisticSnowfall
+        startTime = try c.decodeIfPresent(Double.self, forKey: .startTime) ?? 0.0
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 4.0
+        intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 0.85
+        particleSize = try c.decodeIfPresent(Double.self, forKey: .particleSize) ?? 1.0
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 1.0
+        windDirection = try c.decodeIfPresent(Double.self, forKey: .windDirection) ?? 0.15
+        rotationSpeed = try c.decodeIfPresent(Double.self, forKey: .rotationSpeed) ?? 1.0
+        gravity = try c.decodeIfPresent(Double.self, forKey: .gravity) ?? 1.0
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.92
+        blur = try c.decodeIfPresent(Double.self, forKey: .blur) ?? 0.15
+        glow = try c.decodeIfPresent(Double.self, forKey: .glow) ?? 0.35
+        motionBlur = try c.decodeIfPresent(Double.self, forKey: .motionBlur) ?? 0.25
+        depth = try c.decodeIfPresent(Double.self, forKey: .depth) ?? 0.80
+        spawnPosition = try c.decodeIfPresent(VFXSpawnPosition.self, forKey: .spawnPosition) ?? .fullScreen
+        randomness = try c.decodeIfPresent(Double.self, forKey: .randomness) ?? 0.70
+        isLooping = try c.decodeIfPresent(Bool.self, forKey: .isLooping) ?? true
+        fadeIn = try c.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0.4
+        fadeOut = try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0.4
+    }
 }
 
 // MARK: - Track 4: Văn bản / Chữ
