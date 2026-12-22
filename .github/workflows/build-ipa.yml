@@ -23,7 +23,11 @@ jobs:
 
       - name: Build CoreML RealESRGANx4v3 model
         run: |
-          pip install --quiet "torch==2.7.0" "torchvision==0.22.0" coremltools "numpy<2"
+          if [ "$(uname -m)" = "x86_64" ]; then
+            pip install --quiet "torch==2.2.2" "torchvision==0.17.2" "coremltools==7.2" "numpy<2"
+          else
+            pip install --quiet "torch==2.7.0" "torchvision==0.22.0" coremltools "numpy<2"
+          fi
           python scripts/convert_realesrgan.py
 
       - name: Install XcodeGen
