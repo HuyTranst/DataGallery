@@ -105,9 +105,9 @@ struct VideoExportSheet: View {
                             Button {
                                 previewExportedItem = MediaItem(
                                     url: url,
+                                    name: url.lastPathComponent,
                                     type: .video,
                                     createdAt: Date(),
-                                    fileSize: 0,
                                     albumName: settings.targetAlbumName.isEmpty ? nil : settings.targetAlbumName
                                 )
                             } label: {

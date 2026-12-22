@@ -298,7 +298,7 @@ private struct SmallMediaThumb: View {
         .onAppear {
             if img == nil {
                 Task {
-                    let media = MediaItem(url: url, type: isVideo ? .video : .image, createdAt: Date(), fileSize: 0, albumName: nil)
+                    let media = MediaItem(url: url, name: url.lastPathComponent, type: isVideo ? .video : .image, createdAt: Date(), albumName: nil)
                     img = await ThumbnailCache.shared.thumbnail(for: media, targetSize: CGSize(width: 120, height: 120))
                 }
             }
