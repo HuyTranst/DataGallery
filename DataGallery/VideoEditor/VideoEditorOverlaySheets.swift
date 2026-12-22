@@ -257,9 +257,7 @@ struct EffectsLibrarySheet: View {
                                 dismiss()
                             } label: {
                                 VStack(spacing: 6) {
-                                    Image(uiImage: VideoEffectRenderer.shared.thumbnail(for: eff))
-                                        .resizable()
-                                        .scaledToFill()
+                                    AnimatedEffectDemoView(effect: eff)
                                         .frame(height: 82)
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
                                         .overlay(
@@ -416,22 +414,17 @@ struct TransitionLibrarySheet: View {
                             Button {
                                 selectedType = trans
                             } label: {
-                                VStack(spacing: 6) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(isSelected ? Color.pink.opacity(0.22) : Color(.secondarySystemBackground))
-                                            .frame(height: 58)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10)
-                                                    .stroke(isSelected ? Color.pink : Color.clear, lineWidth: 2)
-                                            )
-                                        Image(systemName: trans.iconName)
-                                            .font(.title3)
-                                            .foregroundColor(isSelected ? .pink : .primary)
-                                    }
+                                VStack(spacing: 5) {
+                                    AnimatedTransitionDemoView(type: trans)
+                                        .frame(height: 62)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .stroke(isSelected ? Color.pink : Color.white.opacity(0.15), lineWidth: isSelected ? 2.5 : 1)
+                                        )
                                     Text(trans.displayName)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundColor(.primary)
+                                        .font(.caption2.weight(isSelected ? .bold : .medium))
+                                        .foregroundColor(isSelected ? .pink : .primary)
                                         .lineLimit(1)
                                 }
                             }
@@ -538,13 +531,15 @@ struct TextEditorSheet: View {
     let textClipID: UUID
     @Environment(\.dismiss) private var dismiss
 
-    private let availableFonts = [
-        "System Bold",
-        "System Regular",
-        "HelveticaNeue-Bold",
-        "AvenirNext-Bold",
-        "Georgia-Bold",
-        "Courier-Bold"
+    private let availableFonts: [(id: String, label: String)] = [
+        ("System Bold", "Đậm chuẩn"),
+        ("System Heavy", "Siêu đậm"),
+        ("System Regular", "Thanh mảnh"),
+        ("Rounded Bold", "Bo tròn"),
+        ("Serif Bold", "Cổ điển"),
+        ("HelveticaNeue-Bold", "Hiện đại"),
+        ("AvenirNext-Bold", "Sang trọng"),
+        ("Courier-Bold", "Máy chữ")
     ]
 
     private let colorSwatches: [(String, String)] = [
@@ -573,149 +568,243 @@ struct TextEditorSheet: View {
 
     var body: some View {
         NavigationView {
-            Form {
+            VStack(spacing: 0) {
+                // Khung Xem Trước Trực Tiếp cố định ở trên cùng để quan sát mọi thay đổi tức thì
                 if let clip = clip {
-                    Section(header: Text("Nội dung chữ (Hỗ trợ đầy đủ dấu Tiếng Việt)")) {
-                        TextField("Nhập nội dung chữ...", text: Binding(
-                            get: { clip.text },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.text = v } }
-                        ))
-                    }
+                    LiveTextPreviewBanner(clip: clip)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.systemGroupedBackground))
+                }
 
-                    Section(header: Text("Font, Kích thước & Căn lề")) {
-                        Picker("Font chữ", selection: Binding(
-                            get: { clip.fontName },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.fontName = v } }
-                        )) {
-                            ForEach(availableFonts, id: \.self) { f in
-                                Text(f).tag(f)
-                            }
+                Form {
+                    if let clip = clip {
+                        Section(header: Text("Nội dung chữ (Hỗ trợ đầy đủ dấu Tiếng Việt)")) {
+                            TextField("Nhập nội dung chữ...", text: Binding(
+                                get: { clip.text },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.text = v } }
+                            ))
                         }
 
-                        sliderRow("Kích thước chữ", "\(Int(clip.fontSize))pt", Binding(
-                            get: { clip.fontSize },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.fontSize = v } }
-                        ), 18...110)
-
-                        Picker("Căn lề", selection: Binding(
-                            get: { clip.alignment },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.alignment = v } }
-                        )) {
-                            ForEach(TextAlignOption.allCases) { opt in
-                                Text(opt.rawValue).tag(opt)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-
-                    Section(header: Text("Màu sắc, Viền & Bóng đổ")) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Màu chữ").font(.caption).foregroundColor(.secondary)
+                        // Kiểu chữ demo: Thường, Bo viền, Chữ nổi, Chữ 3D, Neon, Khung nhãn
+                        Section(header: Text("Kiểu chữ mẫu (Bo viền, Chữ nổi, Chữ 3D, Neon)")) {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 10) {
-                                    ForEach(colorSwatches, id: \.1) { _, hex in
-                                        Circle()
-                                            .fill(Color(hexString: hex))
-                                            .frame(width: 28, height: 28)
-                                            .overlay(
-                                                Circle().stroke(clip.textColorHex == hex ? Color.pink : Color.gray.opacity(0.4), lineWidth: clip.textColorHex == hex ? 3 : 1)
-                                            )
-                                            .onTapGesture {
-                                                vm.updateTextClip(id: clip.id) { $0.textColorHex = hex }
+                                    ForEach(TextVisualStyle.allCases) { style in
+                                        let active = (clip.visualStyle == style)
+                                        Button {
+                                            vm.updateTextClip(id: clip.id) { c in
+                                                c.visualStyle = style
+                                                if style == .outlined { c.hasStroke = true }
+                                                if style == .embossed || style == .extruded3D { c.hasShadow = true }
                                             }
-                                    }
-                                }
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Màu nền chữ").font(.caption).foregroundColor(.secondary)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(bgSwatches, id: \.1) { name, hex in
-                                        let active = clip.backgroundColorHex == hex
-                                        Button(name) {
-                                            vm.updateTextClip(id: clip.id) { $0.backgroundColorHex = hex }
+                                        } label: {
+                                            VStack(spacing: 4) {
+                                                styleDemoBadge(for: style)
+                                                    .frame(width: 78, height: 42)
+                                                    .background(Color(red: 0.12, green: 0.14, blue: 0.22))
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 8)
+                                                            .stroke(active ? Color.pink : Color.gray.opacity(0.3), lineWidth: active ? 2.5 : 1)
+                                                    )
+                                                Text(style.rawValue)
+                                                    .font(.caption2.weight(active ? .bold : .medium))
+                                                    .foregroundColor(active ? .pink : .primary)
+                                            }
                                         }
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(active ? Color.pink : Color(.tertiarySystemFill))
-                                        .foregroundColor(active ? .white : .primary)
-                                        .clipShape(Capsule())
                                         .buttonStyle(.plain)
                                     }
                                 }
+                                .padding(.vertical, 4)
                             }
                         }
 
-                        Toggle("Viền chữ (Stroke)", isOn: Binding(
-                            get: { clip.hasStroke },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.hasStroke = v } }
-                        ))
+                        // Chọn Font có hình Font Demo trực quan
+                        Section(header: Text("Chọn Font chữ (Xem mẫu trực tiếp)")) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(availableFonts, id: \.id) { item in
+                                        let active = (clip.fontName == item.id)
+                                        Button {
+                                            vm.updateTextClip(id: clip.id) { $0.fontName = item.id }
+                                        } label: {
+                                            VStack(spacing: 4) {
+                                                Text("Aa Việt")
+                                                    .font(Font(VideoEffectRenderer.shared.resolveFont(name: item.id, size: 17)))
+                                                    .foregroundColor(active ? .white : .primary)
+                                                    .frame(width: 84, height: 40)
+                                                    .background(active ? Color.pink : Color(.secondarySystemBackground))
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 8)
+                                                            .stroke(active ? Color.pink : Color.gray.opacity(0.3), lineWidth: 1)
+                                                    )
+                                                Text(item.label)
+                                                    .font(.caption2)
+                                                    .foregroundColor(active ? .pink : .secondary)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
 
-                        Toggle("Bóng đổ (Shadow)", isOn: Binding(
-                            get: { clip.hasShadow },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.hasShadow = v } }
-                        ))
-                    }
+                            sliderRow("Kích thước chữ", "\(Int(clip.fontSize))pt", Binding(
+                                get: { clip.fontSize },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.fontSize = v } }
+                            ), 18...110)
 
-                    Section(header: Text("Vị trí, Phóng to & Xoay")) {
-                        sliderRow("Vị trí ngang (X)", "\(Int(clip.posX * 100))%", Binding(
-                            get: { clip.posX },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.posX = v } }
-                        ), 0.05...0.95)
+                            Picker("Căn lề", selection: Binding(
+                                get: { clip.alignment },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.alignment = v } }
+                            )) {
+                                ForEach(TextAlignOption.allCases) { opt in
+                                    Text(opt.rawValue).tag(opt)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
 
-                        sliderRow("Vị trí dọc (Y)", "\(Int(clip.posY * 100))%", Binding(
-                            get: { clip.posY },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.posY = v } }
-                        ), 0.08...0.92)
-
-                        sliderRow("Tỷ lệ phóng to", String(format: "%.2fx", clip.scale), Binding(
-                            get: { clip.scale },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.scale = v } }
-                        ), 0.5...2.5)
-
-                        sliderRow("Xoay chữ", "\(Int(clip.rotationDegrees))°", Binding(
-                            get: { clip.rotationDegrees },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.rotationDegrees = v } }
-                        ), -180...180)
-                    }
-
-                    Section(header: Text("Thời gian & Hiệu ứng xuất hiện / biến mất")) {
-                        sliderRow("Thời điểm xuất hiện", String(format: "%.1fs", clip.startTime), Binding(
-                            get: { clip.startTime },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.startTime = max(0, v) } }
-                        ), 0...max(1.0, vm.project.totalDuration))
-
-                        sliderRow("Thời lượng hiển thị", String(format: "%.1fs", clip.duration), Binding(
-                            get: { clip.duration },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.duration = max(0.3, v) } }
-                        ), 0.3...max(4.0, vm.project.totalDuration))
-
-                        Picker("Hiệu ứng xuất hiện", selection: Binding(
-                            get: { clip.animationIn },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.animationIn = v } }
-                        )) {
-                            ForEach(TextAnimationType.allCases) { a in
-                                Text(a.rawValue).tag(a)
+                        // Hiệu ứng chữ động nhanh: Chữ chạy, Chữ gợn sóng...
+                        Section(header: Text("Hiệu ứng động (Chữ chạy, Chữ gợn sóng...)")) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(TextAnimationType.allCases) { anim in
+                                        let active = (clip.animationIn == anim)
+                                        Button {
+                                            vm.updateTextClip(id: clip.id) { c in
+                                                c.animationIn = anim
+                                                if anim == .marquee || anim == .wave {
+                                                    c.animationOut = anim
+                                                }
+                                            }
+                                        } label: {
+                                            Text(anim.rawValue)
+                                                .font(.caption.weight(.semibold))
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 7)
+                                                .background(active ? Color.pink : Color(.tertiarySystemFill))
+                                                .foregroundColor(active ? .white : .primary)
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.vertical, 4)
                             }
                         }
 
-                        Picker("Hiệu ứng biến mất", selection: Binding(
-                            get: { clip.animationOut },
-                            set: { v in vm.updateTextClip(id: clip.id) { $0.animationOut = v } }
-                        )) {
-                            ForEach(TextAnimationType.allCases) { a in
-                                Text(a.rawValue).tag(a)
+                        Section(header: Text("Màu sắc, Viền & Bóng đổ")) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Màu chữ").font(.caption).foregroundColor(.secondary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 10) {
+                                        ForEach(colorSwatches, id: \.1) { _, hex in
+                                            Circle()
+                                                .fill(Color(hexString: hex))
+                                                .frame(width: 28, height: 28)
+                                                .overlay(
+                                                    Circle().stroke(clip.textColorHex == hex ? Color.pink : Color.gray.opacity(0.4), lineWidth: clip.textColorHex == hex ? 3 : 1)
+                                                )
+                                                .onTapGesture {
+                                                    vm.updateTextClip(id: clip.id) { $0.textColorHex = hex }
+                                                }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Màu nền chữ").font(.caption).foregroundColor(.secondary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(bgSwatches, id: \.1) { name, hex in
+                                            let active = clip.backgroundColorHex == hex
+                                            Button(name) {
+                                                vm.updateTextClip(id: clip.id) { $0.backgroundColorHex = hex }
+                                            }
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(active ? Color.pink : Color(.tertiarySystemFill))
+                                            .foregroundColor(active ? .white : .primary)
+                                            .clipShape(Capsule())
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Toggle("Viền chữ (Stroke)", isOn: Binding(
+                                get: { clip.hasStroke },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.hasStroke = v } }
+                            ))
+
+                            Toggle("Bóng đổ (Shadow)", isOn: Binding(
+                                get: { clip.hasShadow },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.hasShadow = v } }
+                            ))
+                        }
+
+                        Section(header: Text("Vị trí, Phóng to & Xoay")) {
+                            sliderRow("Vị trí ngang (X)", "\(Int(clip.posX * 100))%", Binding(
+                                get: { clip.posX },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.posX = v } }
+                            ), 0.05...0.95)
+
+                            sliderRow("Vị trí dọc (Y)", "\(Int(clip.posY * 100))%", Binding(
+                                get: { clip.posY },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.posY = v } }
+                            ), 0.08...0.92)
+
+                            sliderRow("Tỷ lệ phóng to", String(format: "%.2fx", clip.scale), Binding(
+                                get: { clip.scale },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.scale = v } }
+                            ), 0.5...2.5)
+
+                            sliderRow("Xoay chữ", "\(Int(clip.rotationDegrees))°", Binding(
+                                get: { clip.rotationDegrees },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.rotationDegrees = v } }
+                            ), -180...180)
+                        }
+
+                        Section(header: Text("Thời gian & Hiệu ứng xuất hiện / biến mất")) {
+                            sliderRow("Thời điểm xuất hiện", String(format: "%.1fs", clip.startTime), Binding(
+                                get: { clip.startTime },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.startTime = max(0, v) } }
+                            ), 0...max(1.0, vm.project.totalDuration))
+
+                            sliderRow("Thời lượng hiển thị", String(format: "%.1fs", clip.duration), Binding(
+                                get: { clip.duration },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.duration = max(0.3, v) } }
+                            ), 0.3...max(4.0, vm.project.totalDuration))
+
+                            Picker("Hiệu ứng xuất hiện", selection: Binding(
+                                get: { clip.animationIn },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.animationIn = v } }
+                            )) {
+                                ForEach(TextAnimationType.allCases) { a in
+                                    Text(a.rawValue).tag(a)
+                                }
+                            }
+
+                            Picker("Hiệu ứng biến mất", selection: Binding(
+                                get: { clip.animationOut },
+                                set: { v in vm.updateTextClip(id: clip.id) { $0.animationOut = v } }
+                            )) {
+                                ForEach(TextAnimationType.allCases) { a in
+                                    Text(a.rawValue).tag(a)
+                                }
                             }
                         }
-                    }
 
-                    Section {
-                        Button("Xóa lớp chữ này", role: .destructive) {
-                            vm.deleteTextClip(id: clip.id)
-                            dismiss()
+                        Section {
+                            Button("Xóa lớp chữ này", role: .destructive) {
+                                vm.deleteTextClip(id: clip.id)
+                                dismiss()
+                            }
                         }
                     }
                 }
@@ -729,6 +818,38 @@ struct TextEditorSheet: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    @ViewBuilder
+    private func styleDemoBadge(for style: TextVisualStyle) -> some View {
+        switch style {
+        case .normal:
+            Text("Aa").font(.headline.bold()).foregroundColor(.white)
+        case .outlined:
+            Text("Aa").font(.headline.bold()).foregroundColor(.yellow)
+                .shadow(color: .black, radius: 0, x: 1, y: 1)
+                .shadow(color: .black, radius: 0, x: -1, y: -1)
+                .shadow(color: .black, radius: 0, x: 1, y: -1)
+                .shadow(color: .black, radius: 0, x: -1, y: 1)
+        case .embossed:
+            Text("Aa").font(.headline.bold()).foregroundColor(.white)
+                .shadow(color: .black, radius: 1, x: 2.5, y: 2.5)
+        case .extruded3D:
+            ZStack {
+                Text("Aa").font(.headline.bold()).foregroundColor(.black.opacity(0.75)).offset(x: 3, y: 3)
+                Text("Aa").font(.headline.bold()).foregroundColor(.black.opacity(0.75)).offset(x: 2, y: 2)
+                Text("Aa").font(.headline.bold()).foregroundColor(.cyan)
+            }
+        case .neon:
+            Text("Aa").font(.headline.bold()).foregroundColor(.pink)
+                .shadow(color: .pink, radius: 6)
+                .shadow(color: .pink, radius: 10)
+        case .badge:
+            Text("Aa").font(.subheadline.bold()).foregroundColor(.white)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Color.pink)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
     }
 
     private func sliderRow(_ title: String, _ text: String, _ binding: Binding<Double>, _ range: ClosedRange<Double>) -> some View {

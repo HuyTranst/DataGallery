@@ -349,12 +349,14 @@ struct VideoTimelineView: View {
                 .zIndex(isBeingDragged ? 20 : (isSelected ? 5 : 1))
             }
 
-            // Các nút Chuyển cảnh `><` nằm giữa 2 đoạn clip (ẩn tạm lúc đang kéo đổi thứ tự)
+            // Các nút Chuyển cảnh `><` nằm CHÍNH GIỮA khoảng nối giữa 2 đoạn clip (tính đúng trung điểm vùng giao nhau)
             if draggingVideoID == nil {
                 ForEach(0..<max(0, placements.count - 1), id: \.self) { idx in
                     let p = placements[idx]
+                    let nextP = placements[idx + 1]
                     let hasTransition = (p.clip.transitionAfter != nil)
-                    let joinX = CGFloat(p.end) * vm.pixelsPerSecond - 13
+                    let joinMidSec = (p.end + nextP.start) * 0.5
+                    let joinX = CGFloat(joinMidSec) * vm.pixelsPerSecond - 13
 
                     Button {
                         onTapTransitionAfterClipIndex(idx)

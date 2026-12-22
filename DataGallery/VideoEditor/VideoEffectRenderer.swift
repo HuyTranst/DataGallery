@@ -527,7 +527,7 @@ final class VideoEffectRenderer {
         return s - floor(s)
     }
 
-    // MARK: - 4. Render lớp Văn bản (Track 4)
+    // MARK: - 4. Render lớp Văn bản (Track 4 - Hỗ trợ Bo viền, Chữ nổi, Chữ 3D, Neon, Khung nhãn, Chữ chạy, Chữ gợn sóng)
 
     func renderTextOverlay(_ clip: TextTimelineClip, at time: Double, canvasSize: CGSize) -> CIImage? {
         let localT = time - clip.startTime
@@ -539,11 +539,14 @@ final class VideoEffectRenderer {
         var offsetY: CGFloat = 0.0
         var animScale: CGFloat = 1.0
 
+        let isMarquee = (clip.animationIn == .marquee || clip.animationOut == .marquee)
+        let isWave = (clip.animationIn == .wave || clip.animationOut == .wave)
+
         // Animation In
         if localT < animDuration && animDuration > 0.01 {
             let p = CGFloat(localT / animDuration)
             switch clip.animationIn {
-            case .none: break
+            case .none, .marquee, .wave: break
             case .fade: alpha *= p
             case .slideLeftToRight: offsetX -= (1.0 - p) * canvasSize.width * 0.35; alpha *= p
             case .slideBottomUp: offsetY += (1.0 - p) * canvasSize.height * 0.18; alpha *= p
@@ -556,12 +559,18 @@ final class VideoEffectRenderer {
         if timeLeft < animDuration && animDuration > 0.01 {
             let p = CGFloat(timeLeft / animDuration)
             switch clip.animationOut {
-            case .none: break
+            case .none, .marquee, .wave: break
             case .fade: alpha *= p
             case .slideLeftToRight: offsetX += (1.0 - p) * canvasSize.width * 0.35; alpha *= p
             case .slideBottomUp: offsetY -= (1.0 - p) * canvasSize.height * 0.18; alpha *= p
             case .zoomIn: animScale *= (0.5 + 0.5 * p); alpha *= p
             }
+        }
+
+        // Chữ chạy liên tục từ phải sang trái (Marquee)
+        if isMarquee {
+            let cycle = (localT * 0.42).truncatingRemainder(dividingBy: 1.0)
+            offsetX += canvasSize.width * (0.65 - CGFloat(cycle) * 1.30)
         }
 
         let format = UIGraphicsImageRendererFormat()
@@ -590,16 +599,52 @@ final class VideoEffectRenderer {
                 .foregroundColor: textColor,
                 .paragraphStyle: paragraph
             ]
-            if clip.hasShadow {
-                let shadow = NSShadow()
-                shadow.shadowColor = UIColor.black.withAlphaComponent(0.75)
-                shadow.shadowBlurRadius = 6 * scaleFactor
-                shadow.shadowOffset = CGSize(width: 2 * scaleFactor, height: 2 * scaleFactor)
-                attrs[.shadow] = shadow
-            }
-            if clip.hasStroke {
+
+            // Áp dụng kiểu chữ (Visual Style)
+            switch clip.visualStyle {
+            case .normal:
+                if clip.hasShadow {
+                    let shadow = NSShadow()
+                    shadow.shadowColor = UIColor.black.withAlphaComponent(0.75)
+                    shadow.shadowBlurRadius = 6 * scaleFactor
+                    shadow.shadowOffset = CGSize(width: 2 * scaleFactor, height: 2 * scaleFactor)
+                    attrs[.shadow] = shadow
+                }
+                if clip.hasStroke {
+                    attrs[.strokeColor] = UIColor(hexString: clip.strokeColorHex)
+                    attrs[.strokeWidth] = -3.0
+                }
+            case .outlined:
                 attrs[.strokeColor] = UIColor(hexString: clip.strokeColorHex)
-                attrs[.strokeWidth] = -3.0
+                attrs[.strokeWidth] = -6.5
+                let shadow = NSShadow()
+                shadow.shadowColor = UIColor.black.withAlphaComponent(0.55)
+                shadow.shadowBlurRadius = 4 * scaleFactor
+                shadow.shadowOffset = CGSize(width: 0, height: 2 * scaleFactor)
+                attrs[.shadow] = shadow
+            case .embossed:
+                attrs[.strokeColor] = UIColor.white.withAlphaComponent(0.45)
+                attrs[.strokeWidth] = -1.5
+                let shadow = NSShadow()
+                shadow.shadowColor = UIColor.black.withAlphaComponent(0.92)
+                shadow.shadowBlurRadius = 2 * scaleFactor
+                shadow.shadowOffset = CGSize(width: 4 * scaleFactor, height: 5 * scaleFactor)
+                attrs[.shadow] = shadow
+            case .extruded3D:
+                attrs[.strokeColor] = UIColor.black.withAlphaComponent(0.85)
+                attrs[.strokeWidth] = -2.5
+            case .neon:
+                let shadow = NSShadow()
+                shadow.shadowColor = textColor.withAlphaComponent(0.95)
+                shadow.shadowBlurRadius = 18 * scaleFactor
+                shadow.shadowOffset = .zero
+                attrs[.shadow] = shadow
+            case .badge:
+                let shadow = NSShadow()
+                shadow.shadowColor = UIColor.black.withAlphaComponent(0.4)
+                shadow.shadowBlurRadius = 3 * scaleFactor
+                shadow.shadowOffset = CGSize(width: 0, height: 1.5 * scaleFactor)
+                attrs[.shadow] = shadow
             }
 
             let nsText = clip.text as NSString
@@ -625,8 +670,19 @@ final class VideoEffectRenderer {
                 height: textBounds.height
             )
 
+            // Nền khung nhãn (badge) hoặc màu nền tùy chọn
             let bgColor = UIColor(hexString: clip.backgroundColorHex)
-            if bgColor.cgColor.alpha > 0.02 {
+            if clip.visualStyle == .badge {
+                let pad: CGFloat = 16 * scaleFactor
+                let bgRect = drawRect.insetBy(dx: -pad, dy: -pad * 0.6)
+                let path = UIBezierPath(roundedRect: bgRect, cornerRadius: 14 * scaleFactor)
+                let fillCol = bgColor.cgColor.alpha > 0.05 ? bgColor : UIColor(red: 0.96, green: 0.16, blue: 0.36, alpha: 0.92)
+                fillCol.setFill()
+                path.fill()
+                UIColor.white.withAlphaComponent(0.85).setStroke()
+                path.lineWidth = 2.0 * scaleFactor
+                path.stroke()
+            } else if bgColor.cgColor.alpha > 0.02 {
                 let pad: CGFloat = 12 * scaleFactor
                 let bgRect = drawRect.insetBy(dx: -pad, dy: -pad * 0.6)
                 let path = UIBezierPath(roundedRect: bgRect, cornerRadius: 10 * scaleFactor)
@@ -634,14 +690,73 @@ final class VideoEffectRenderer {
                 path.fill()
             }
 
-            nsText.draw(in: drawRect, withAttributes: attrs)
+            // Vẽ chữ gợn sóng (từng ký tự nhấp nhô theo hình sin) hoặc vẽ nguyên khối (kèm đùn 3D / Neon)
+            if isWave {
+                let chars = Array(clip.text)
+                var totalW: CGFloat = 0
+                var charWidths: [CGFloat] = []
+                for ch in chars {
+                    let s = String(ch) as NSString
+                    let w = s.size(withAttributes: attrs).width
+                    charWidths.append(w)
+                    totalW += w
+                }
+                var cursorX = -totalW * 0.5
+                let amp = 9.0 * scaleFactor * CGFloat(clip.scale)
+                for (i, ch) in chars.enumerated() {
+                    let s = String(ch) as NSString
+                    let w = charWidths[i]
+                    let waveY = sin(localT * 6.0 + Double(i) * 0.65) * Double(amp)
+                    let cRect = CGRect(x: cursorX, y: -textBounds.height * 0.5 + CGFloat(waveY), width: w + 4, height: textBounds.height + 6)
+                    drawStyledText(s, in: cRect, style: clip.visualStyle, baseAttrs: attrs, scaleFactor: scaleFactor)
+                    cursorX += w
+                }
+            } else {
+                drawStyledText(nsText, in: drawRect, style: clip.visualStyle, baseAttrs: attrs, scaleFactor: scaleFactor)
+            }
             cg.restoreGState()
         }
 
         return CIImage(image: img)
     }
 
-    private func resolveFont(name: String, size: CGFloat) -> UIFont {
+    private func drawStyledText(
+        _ text: NSString,
+        in rect: CGRect,
+        style: TextVisualStyle,
+        baseAttrs: [NSAttributedString.Key: Any],
+        scaleFactor: CGFloat
+    ) {
+        switch style {
+        case .extruded3D:
+            // Đùn 6 lớp bóng 3D tạo chiều sâu rõ nét
+            var depthAttrs = baseAttrs
+            depthAttrs[.strokeColor] = nil
+            depthAttrs[.strokeWidth] = nil
+            depthAttrs[.foregroundColor] = UIColor.black.withAlphaComponent(0.68)
+            for step in stride(from: 6, through: 1, by: -1) {
+                let d = CGFloat(step) * 1.45 * scaleFactor
+                text.draw(in: rect.offsetBy(dx: d, dy: d), withAttributes: depthAttrs)
+            }
+            text.draw(in: rect, withAttributes: baseAttrs)
+        case .neon:
+            // Vẽ 2 lần để ánh sáng Neon rực rỡ rõ nét
+            text.draw(in: rect, withAttributes: baseAttrs)
+            text.draw(in: rect, withAttributes: baseAttrs)
+        case .embossed:
+            // Lớp highlight sáng mảnh phía trên trái + bóng sâu phía dưới phải
+            var hiAttrs = baseAttrs
+            hiAttrs[.shadow] = nil
+            hiAttrs[.strokeColor] = nil
+            hiAttrs[.foregroundColor] = UIColor.white.withAlphaComponent(0.65)
+            text.draw(in: rect.offsetBy(dx: -1.5 * scaleFactor, dy: -1.5 * scaleFactor), withAttributes: hiAttrs)
+            text.draw(in: rect, withAttributes: baseAttrs)
+        default:
+            text.draw(in: rect, withAttributes: baseAttrs)
+        }
+    }
+
+    func resolveFont(name: String, size: CGFloat) -> UIFont {
         switch name {
         case "System Bold": return UIFont.systemFont(ofSize: size, weight: .bold)
         case "System Heavy": return UIFont.systemFont(ofSize: size, weight: .heavy)

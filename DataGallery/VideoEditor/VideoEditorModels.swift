@@ -380,6 +380,19 @@ enum TextAnimationType: String, Codable, CaseIterable, Identifiable {
     case slideLeftToRight = "Chạy trái → phải"
     case slideBottomUp = "Chạy dưới → lên"
     case zoomIn = "Phóng to"
+    case marquee = "Chữ chạy"
+    case wave = "Chữ gợn sóng"
+
+    var id: String { rawValue }
+}
+
+enum TextVisualStyle: String, Codable, CaseIterable, Identifiable {
+    case normal = "Thường"
+    case outlined = "Bo viền"
+    case embossed = "Chữ nổi"
+    case extruded3D = "Chữ 3D"
+    case neon = "Neon"
+    case badge = "Khung nhãn"
 
     var id: String { rawValue }
 }
@@ -401,6 +414,7 @@ struct TextTimelineClip: Identifiable, Codable, Equatable {
     var hasStroke: Bool = true
     var strokeColorHex: String = "#000000"
     var hasShadow: Bool = true
+    var visualStyle: TextVisualStyle = .normal
     var alignment: TextAlignOption = .center
     var rotationDegrees: Double = 0.0
     var posX: Double = 0.5 // 0...1
@@ -412,6 +426,71 @@ struct TextTimelineClip: Identifiable, Codable, Equatable {
     var animationOut: TextAnimationType = .fade
 
     var endTime: Double { startTime + max(0.2, duration) }
+
+    init(
+        id: UUID = UUID(),
+        text: String = "Nhập chữ của bạn",
+        fontName: String = "System Bold",
+        fontSize: Double = 42.0,
+        textColorHex: String = "#FFFFFF",
+        backgroundColorHex: String = "#00000000",
+        hasStroke: Bool = true,
+        strokeColorHex: String = "#000000",
+        hasShadow: Bool = true,
+        visualStyle: TextVisualStyle = .normal,
+        alignment: TextAlignOption = .center,
+        rotationDegrees: Double = 0.0,
+        posX: Double = 0.5,
+        posY: Double = 0.78,
+        scale: Double = 1.0,
+        startTime: Double = 0.0,
+        duration: Double = 3.0,
+        animationIn: TextAnimationType = .fade,
+        animationOut: TextAnimationType = .fade
+    ) {
+        self.id = id
+        self.text = text
+        self.fontName = fontName
+        self.fontSize = fontSize
+        self.textColorHex = textColorHex
+        self.backgroundColorHex = backgroundColorHex
+        self.hasStroke = hasStroke
+        self.strokeColorHex = strokeColorHex
+        self.hasShadow = hasShadow
+        self.visualStyle = visualStyle
+        self.alignment = alignment
+        self.rotationDegrees = rotationDegrees
+        self.posX = posX
+        self.posY = posY
+        self.scale = scale
+        self.startTime = startTime
+        self.duration = duration
+        self.animationIn = animationIn
+        self.animationOut = animationOut
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? "Nhập chữ của bạn"
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? "System Bold"
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 42.0
+        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#FFFFFF"
+        backgroundColorHex = try c.decodeIfPresent(String.self, forKey: .backgroundColorHex) ?? "#00000000"
+        hasStroke = try c.decodeIfPresent(Bool.self, forKey: .hasStroke) ?? true
+        strokeColorHex = try c.decodeIfPresent(String.self, forKey: .strokeColorHex) ?? "#000000"
+        hasShadow = try c.decodeIfPresent(Bool.self, forKey: .hasShadow) ?? true
+        visualStyle = try c.decodeIfPresent(TextVisualStyle.self, forKey: .visualStyle) ?? .normal
+        alignment = try c.decodeIfPresent(TextAlignOption.self, forKey: .alignment) ?? .center
+        rotationDegrees = try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0.0
+        posX = try c.decodeIfPresent(Double.self, forKey: .posX) ?? 0.5
+        posY = try c.decodeIfPresent(Double.self, forKey: .posY) ?? 0.78
+        scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
+        startTime = try c.decodeIfPresent(Double.self, forKey: .startTime) ?? 0.0
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 3.0
+        animationIn = try c.decodeIfPresent(TextAnimationType.self, forKey: .animationIn) ?? .fade
+        animationOut = try c.decodeIfPresent(TextAnimationType.self, forKey: .animationOut) ?? .fade
+    }
 }
 
 // MARK: - Dự án Biên tập Video
