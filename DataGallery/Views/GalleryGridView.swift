@@ -19,6 +19,8 @@ struct GalleryGridView: View {
     @State private var showingDeleteConfirm: Bool = false
     @State private var showingSettings: Bool = false
     @State private var showingAlbumInfo: Bool = false
+    @State private var showingVideoEditorHub: Bool = false
+    @State private var videoEditorPreselectedItems: [MediaItem] = []
 
     @State private var importedAssetIDsToConfirmDelete: [String] = []
     @State private var showingDeleteOriginalAlert: Bool = false
@@ -257,6 +259,10 @@ struct GalleryGridView: View {
                     .environmentObject(dataManager)
             }
         }
+        .fullScreenCover(isPresented: $showingVideoEditorHub) {
+            VideoEditorHubView(preselectedItems: videoEditorPreselectedItems)
+                .environmentObject(dataManager)
+        }
         .confirmationDialog(
             "Xóa \(selectedURLs.count) mục đã chọn?",
             isPresented: $showingDeleteConfirm,
@@ -318,6 +324,13 @@ struct GalleryGridView: View {
                 Label("3 cột (Lớn)", systemImage: "square.grid.3x3").tag(3)
                 Label("4 cột (Vừa)", systemImage: "square.grid.4x3.fill").tag(4)
                 Label("5 cột (Nhỏ)", systemImage: "rectangle.grid.3x2").tag(5)
+            }
+
+            Button {
+                videoEditorPreselectedItems = []
+                showingVideoEditorHub = true
+            } label: {
+                Label("Biên tập Video (Edit Video)", systemImage: "film.stack")
             }
 
             if let currentAlbum = album {
@@ -417,6 +430,22 @@ struct GalleryGridView: View {
                 VStack(spacing: 4) {
                     Image(systemName: "folder")
                     Text("Di chuyển")
+                        .font(.caption2)
+                }
+            }
+            .disabled(selectedURLs.isEmpty)
+
+            Spacer()
+
+            Button {
+                videoEditorPreselectedItems = selectedItems
+                isSelecting = false
+                selectedURLs.removeAll()
+                showingVideoEditorHub = true
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "film.stack")
+                    Text("Biên tập Video")
                         .font(.caption2)
                 }
             }

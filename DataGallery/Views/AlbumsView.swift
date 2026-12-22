@@ -35,6 +35,7 @@ struct AlbumsView: View {
     @State private var newAlbumName = ""
     @State private var showingSettings = false
     @State private var showingWiFiTransfer = false
+    @State private var showingVideoEditor = false
     @State private var showingReorderSheet = false
 
     @State private var albumToRename: AlbumItem?
@@ -194,6 +195,12 @@ struct AlbumsView: View {
                 }
 
                 Button {
+                    showingVideoEditor = true
+                } label: {
+                    Image(systemName: "film.stack")
+                }
+
+                Button {
                     showingWiFiTransfer = true
                 } label: {
                     Image(systemName: "wifi")
@@ -212,6 +219,10 @@ struct AlbumsView: View {
         }
         .sheet(isPresented: $showingWiFiTransfer) {
             WiFiTransferView()
+                .environmentObject(dataManager)
+        }
+        .fullScreenCover(isPresented: $showingVideoEditor) {
+            VideoEditorHubView()
                 .environmentObject(dataManager)
         }
         .sheet(isPresented: $showingReorderSheet) {
