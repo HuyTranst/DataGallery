@@ -13,6 +13,15 @@ struct VideoEditorView: View {
     @State private var showingRenameAlert: Bool = false
     @State private var renameText: String = ""
 
+    // Trạng thái Zoom 2 ngón tay & Kéo vị trí trực tiếp trên khung Preview
+    @State private var previewPanSnapshot: VideoProject? = nil
+    @State private var previewPanClipID: UUID? = nil
+    @State private var previewPinchSnapshot: VideoProject? = nil
+    @State private var previewPinchClipID: UUID? = nil
+    @State private var previewGestureInitZoom: Double = 1.0
+    @State private var previewGestureInitOffsetX: Double = 0.0
+    @State private var previewGestureInitOffsetY: Double = 0.0
+
     enum EditorSheet: Identifiable {
         case addMedia
         case clipEdit
@@ -249,6 +258,86 @@ struct VideoEditorView: View {
                         .scaledToFit()
                         .frame(width: boxSize.width, height: boxSize.height)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 4)
+                                .onChanged { val in
+                                    guard let active = vm.activeVideoClipAtPlayhead else { return }
+                                    if previewPanSnapshot == nil {
+                                        previewPanSnapshot = vm.project
+                                        previewPanClipID = active.id
+                                        previewGestureInitOffsetX = active.offsetX
+                                        previewGestureInitOffsetY = active.offsetY
+                                        vm.selectedVideoClipID = active.id
+                                    }
+                                    guard let cid = previewPanClipID else { return }
+                                    let dx = Double(val.translation.width / max(1, boxSize.width))
+                                    let dy = Double(val.translation.height / max(1, boxSize.height))
+                                    vm.applyLiveMutation({ proj in
+                                        if let idx = proj.videoClips.firstIndex(where: { $0.id == cid }) {
+                                            proj.videoClips[idx].offsetX = max(-0.8, min(0.8, previewGestureInitOffsetX + dx))
+                                            proj.videoClips[idx].offsetY = max(-0.8, min(0.8, previewGestureInitOffsetY + dy))
+                                        }
+                                    }, refreshPreview: true)
+                                }
+                                .onEnded { _ in
+                                    if let snap = previewPanSnapshot {
+                                        vm.finishLiveMutation(previousSnapshot: snap)
+                                    }
+                                    previewPanSnapshot = nil
+                                    previewPanClipID = nil
+                                }
+                        )
+                        .simultaneousGesture(
+                            MagnificationGesture()
+                                .onChanged { scale in
+                                    guard let active = vm.activeVideoClipAtPlayhead else { return }
+                                    if previewPinchSnapshot == nil {
+                                        previewPinchSnapshot = vm.project
+                                        previewPinchClipID = active.id
+                                        previewGestureInitZoom = active.zoom
+                                        vm.selectedVideoClipID = active.id
+                                    }
+                                    guard let cid = previewPinchClipID else { return }
+                                    let newZoom = max(0.5, min(4.0, previewGestureInitZoom * Double(scale)))
+                                    vm.applyLiveMutation({ proj in
+                                        if let idx = proj.videoClips.firstIndex(where: { $0.id == cid }) {
+                                            proj.videoClips[idx].zoom = newZoom
+                                        }
+                                    }, refreshPreview: true)
+                                }
+                                .onEnded { _ in
+                                    if let snap = previewPinchSnapshot {
+                                        vm.finishLiveMutation(previousSnapshot: snap)
+                                    }
+                                    previewPinchSnapshot = nil
+                                    previewPinchClipID = nil
+                                }
+                        )
+                        .onTapGesture(count: 2) {
+                            vm.toggleFillFrameForActiveClip()
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if let active = vm.activeVideoClipAtPlayhead {
+                                Button {
+                                    vm.toggleFillFrameForActiveClip()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: active.zoom > 1.05 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                            .font(.caption2.bold())
+                                        Text(active.zoom > 1.05 ? "Vừa khung" : "Đầy khung")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.65))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 1))
+                                    .clipShape(Capsule())
+                                }
+                                .padding(8)
+                            }
+                        }
                 } else if vm.project.videoClips.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "film.stack")

@@ -80,6 +80,92 @@ final class VideoEditorViewModel: ObservableObject {
         refreshPreviewFrame()
     }
 
+    /// Cập nhật trực tiếp trong khi người dùng đang kéo trên Timeline / Preview (không spam Undo stack)
+    func applyLiveMutation(_ mutation: (inout VideoProject) -> Void, refreshPreview: Bool = true) {
+        mutation(&project)
+        if refreshPreview {
+            refreshPreviewFrame()
+        }
+    }
+
+    /// Ghi nhận 1 bước Undo duy nhất và lưu dự án sau khi kết thúc thao tác kéo
+    func finishLiveMutation(previousSnapshot: VideoProject) {
+        if previousSnapshot != project {
+            undoStack.append(previousSnapshot)
+            if undoStack.count > 30 { undoStack.removeFirst() }
+            redoStack.removeAll()
+            project.updatedAt = Date()
+            clampCurrentTime()
+            VideoProjectStore.shared.saveProject(project)
+            refreshPreviewFrame()
+        }
+    }
+
+    /// Tìm đoạn Video/Ảnh đang nằm dưới vạch trắng hiện tại (ưu tiên clip đang chọn nếu có)
+    var activeVideoClipAtPlayhead: VideoTimelineClip? {
+        let placements = project.computedVideoClipRanges()
+        if let active = placements.first(where: { currentTime >= $0.start && currentTime <= $0.end }) {
+            return active.clip
+        }
+        return selectedVideoClip
+    }
+
+    /// Phóng to tràn khít khung hình (Aspect Fill) hoặc đưa về Vừa khung (1.0x) cho đoạn hiện tại
+    func toggleFillFrameForActiveClip() {
+        guard let target = activeVideoClipAtPlayhead else { return }
+        selectedVideoClipID = target.id
+
+        if abs(target.zoom - 1.0) > 0.08 || abs(target.offsetX) > 0.02 || abs(target.offsetY) > 0.02 {
+            commitMutation { proj in
+                if let idx = proj.videoClips.firstIndex(where: { $0.id == target.id }) {
+                    proj.videoClips[idx].zoom = 1.0
+                    proj.videoClips[idx].offsetX = 0.0
+                    proj.videoClips[idx].offsetY = 0.0
+                }
+            }
+            showBanner("Đã đưa về vừa khung (Fit 1.0x)")
+            return
+        }
+
+        let url = VideoProjectStore.resolveURL(for: target.relativePath)
+        let aspect = project.aspectRatio
+        let rot = ((target.rotationDegrees % 360) + 360) % 360
+
+        Task {
+            var mediaSize = CGSize(width: 16, height: 9)
+            if target.mediaKind == .image {
+                if let uiImg = UIImage(contentsOfFile: url.path) {
+                    mediaSize = uiImg.size
+                }
+            } else {
+                let asset = AVURLAsset(url: url)
+                if let track = (try? await asset.loadTracks(withMediaType: .video))?.first {
+                    let nat = (try? await track.load(.naturalSize)) ?? mediaSize
+                    let t = (try? await track.load(.preferredTransform)) ?? .identity
+                    let applied = nat.applying(t)
+                    mediaSize = CGSize(width: abs(applied.width), height: abs(applied.height))
+                }
+            }
+            if rot == 90 || rot == 270 {
+                mediaSize = CGSize(width: mediaSize.height, height: mediaSize.width)
+            }
+
+            let canvas = aspect.pixelSize(resolution: .p720)
+            let fitScale = min(canvas.width / max(1, mediaSize.width), canvas.height / max(1, mediaSize.height))
+            let fillScale = max(canvas.width / max(1, mediaSize.width), canvas.height / max(1, mediaSize.height))
+            let neededZoom = max(1.0, min(4.0, Double(fillScale / max(0.0001, fitScale))))
+
+            commitMutation { proj in
+                if let idx = proj.videoClips.firstIndex(where: { $0.id == target.id }) {
+                    proj.videoClips[idx].zoom = neededZoom
+                    proj.videoClips[idx].offsetX = 0.0
+                    proj.videoClips[idx].offsetY = 0.0
+                }
+            }
+            showBanner(String(format: "Đã phóng đầy khung (Fill %.2fx)", neededZoom))
+        }
+    }
+
     func saveManually() {
         VideoProjectStore.shared.saveProject(project)
         showBanner("✓ Đã lưu dự án \"\(project.name)\"")

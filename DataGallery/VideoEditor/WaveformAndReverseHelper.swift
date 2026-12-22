@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import AVFoundation
 import CoreImage
 
@@ -186,5 +187,64 @@ final class VideoReverseHelper {
             writer.finishWriting { cont.resume() }
         }
         return outURL
+    }
+}
+
+/// Tạo dải khung hình nối tiếp (Filmstrip) cho Track 1 giống CapCut (cứ mỗi ~1-2 giây load 1 ảnh đại diện)
+final class VideoFilmstripGenerator {
+    static let shared = VideoFilmstripGenerator()
+
+    private let cache = NSCache<NSString, NSArray>()
+
+    private init() {
+        cache.countLimit = 120
+    }
+
+    func frames(
+        for url: URL,
+        isVideo: Bool,
+        trimStart: Double,
+        trimEnd: Double,
+        count: Int
+    ) async -> [UIImage] {
+        let clampedCount = max(1, min(28, count))
+        let key = "\(url.path)|\(isVideo ? 1 : 0)|\(Int(trimStart * 10))|\(Int(trimEnd * 10))|\(clampedCount)" as NSString
+        if let cached = cache.object(forKey: key) as? [UIImage], !cached.isEmpty {
+            return cached
+        }
+
+        let generated: [UIImage] = await Task.detached(priority: .utility) {
+            if !isVideo {
+                let media = MediaItem(url: url, name: url.lastPathComponent, type: .image, createdAt: Date(), albumName: nil)
+                if let img = await ThumbnailCache.shared.loadThumbnail(for: media, targetSize: 160).0 {
+                    return [img]
+                }
+                return []
+            }
+
+            let asset = AVURLAsset(url: url)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 140, height: 140)
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.35, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.35, preferredTimescale: 600)
+
+            let span = max(0.1, trimEnd - trimStart)
+            var result: [UIImage] = []
+            for i in 0..<clampedCount {
+                let frac = clampedCount == 1 ? 0.0 : Double(i) / Double(clampedCount)
+                let t = trimStart + span * frac
+                let cmTime = CMTime(seconds: t, preferredTimescale: 600)
+                if let cg = try? generator.copyCGImage(at: cmTime, actualTime: nil) {
+                    result.append(UIImage(cgImage: cg))
+                }
+            }
+            return result
+        }.value
+
+        if !generated.isEmpty {
+            cache.setObject(generated as NSArray, forKey: key)
+        }
+        return generated
     }
 }
