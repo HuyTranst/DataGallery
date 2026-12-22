@@ -100,7 +100,7 @@ struct VideoEditorView: View {
                         activeSheet = .textEdit(txt.id)
                     }
                 )
-                .frame(height: 225)
+                .frame(height: 252)
 
                 // 5. Thanh công cụ 10 nút chỉnh sửa phía dưới (kiểu CapCut)
                 bottomToolbar
@@ -464,7 +464,15 @@ struct VideoEditorView: View {
             HStack(spacing: 8) {
                 toolButton(title: "Sửa", icon: "scissors") {
                     vm.pause()
-                    activeSheet = .clipEdit
+                    if let audioID = vm.selectedAudioClipID {
+                        activeSheet = .audioEdit(audioID)
+                    } else if let effID = vm.selectedEffectClipID {
+                        activeSheet = .effectEdit(effID)
+                    } else if let txtID = vm.selectedTextClipID {
+                        activeSheet = .textEdit(txtID)
+                    } else {
+                        activeSheet = .clipEdit
+                    }
                 }
                 toolButton(title: "Âm thanh", icon: "music.note") {
                     vm.pause()

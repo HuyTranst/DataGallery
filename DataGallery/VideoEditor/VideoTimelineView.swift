@@ -1,11 +1,12 @@
 import SwiftUI
+import UIKit
 
-/// Multi-track Timeline kiểu CapCut chuẩn:
-/// - Vạch trắng Playhead CỐ ĐỊNH ở chính giữa màn hình; vuốt ngang Timeline để tua mượt từng 0.05s và chọn điểm cắt chính xác
-/// - Track 1: Video / Ảnh hiển thị dải Filmstrip nhiều khung hình nối tiếp theo giây + tay cầm Trim 2 đầu + nút Chuyển cảnh `><` + nút `+`
-/// - Track 2: Âm thanh (xanh tím, Waveform thật) — kéo trực tiếp để di chuyển vị trí, kéo 2 đầu để kéo dài / thu ngắn
-/// - Track 3: Hiệu ứng (cam đào) — kéo trực tiếp để di chuyển vị trí, kéo 2 đầu để kéo dài / thu ngắn
-/// - Track 4: Văn bản / Chữ (xanh ngọc) — kéo trực tiếp để di chuyển vị trí, kéo 2 đầu để kéo dài / thu ngắn
+/// Multi-track Timeline kiểu CapCut hoàn chỉnh:
+/// - Dùng `.named("TIMELINE_SPACE")` cho mọi DragGesture để không bao giờ bị giật/đứng im khi view tự đổi `.offset(x:)`
+/// - Vạch trắng Playhead cố định chính giữa màn hình; vuốt trên Thước thời gian hoặc nền trống (hoặc vuốt ngang trên Video) để tua mượt 60fps
+/// - Nhấn giữ 0.25s + kéo trên bất kỳ đoạn Video/Ảnh nào để nắm thả đổi thứ tự (VD: kéo Video 2 lên trước Video 1)
+/// - Chạm hoặc nắm kéo trực tiếp trên thanh Âm thanh, Hiệu ứng, Text để chọn, di chuyển qua lại, kéo dài/thu ngắn 2 đầu mượt mà
+/// - Đồng bộ chỉnh sửa Âm thanh, Hiệu ứng, Text cùng lúc với Video ngay trên 1 màn hình
 struct VideoTimelineView: View {
     @ObservedObject var vm: VideoEditorViewModel
 
@@ -18,8 +19,15 @@ struct VideoTimelineView: View {
     @State private var scrubStartTime: Double? = nil
     @State private var baseZoomPPS: CGFloat? = nil
 
+    // Trạng thái nắm thả đổi thứ tự Video/Ảnh trên Track 1
+    @State private var draggingVideoID: UUID? = nil
+    @State private var draggingVideoDeltaX: CGFloat = 0
+    @State private var draggingVideoSnapshot: VideoProject? = nil
+
+    private let coordSpaceName = "TIMELINE_SPACE"
+
     private var totalSeconds: Double {
-        max(6.0, vm.project.totalDuration + 2.0)
+        max(6.0, vm.project.totalDuration + 3.0)
     }
 
     private var trackWidth: CGFloat {
@@ -28,46 +36,57 @@ struct VideoTimelineView: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            // Thanh công cụ nhanh phía trên Timeline: Tắt âm gốc + Cắt nhanh (Split) + Zoom
+            // Thanh công cụ nhanh phía trên Timeline (Tắt âm gốc, Cắt tại vạch, Chỉnh mục đang chọn, Zoom)
             topQuickBar
 
-            // Khu vực Timeline với vạch trắng cố định giữa màn hình (không dùng ScrollView để không bị nuốt gesture)
+            // Khu vực Timeline với vạch trắng cố định ở giữa màn hình
             GeometryReader { geo in
                 let halfW = geo.size.width * 0.5
                 let contentOffsetX = halfW - CGFloat(vm.currentTime) * vm.pixelsPerSecond
 
                 ZStack(alignment: .topLeading) {
-                    // Nền tối đón cử chỉ vuốt ngang để tua Timeline (scrub) mượt 60fps
+                    // Lớp nền riêng để vuốt tua Timeline (KHÔNG gắn gesture đè lên các thanh item con)
                     Color.black.opacity(0.001)
+                        .frame(width: geo.size.width, height: geo.size.height)
                         .contentShape(Rectangle())
                         .gesture(timelineScrubGesture)
 
-                    // Nội dung 4 Track trượt ngang qua vạch trắng ở giữa
+                    // 5 hàng nội dung trượt ngang qua vạch trắng ở giữa
                     VStack(alignment: .leading, spacing: 6) {
+                        // Thước thời gian (cao 26pt, vuốt tua trực tiếp cực nhạy)
                         timeRulerView
+                            .contentShape(Rectangle())
+                            .gesture(timelineScrubGesture)
+
+                        // Track 1: Video / Ảnh (Filmstrip + Trim 2 đầu + Nhấn giữ để nắm thả đổi thứ tự)
                         videoTrackRow
+
+                        // Track 2: Âm thanh (chạm chọn / kéo thân di chuyển / kéo 2 đầu co giãn)
                         audioTrackRow
+
+                        // Track 3: Hiệu ứng (chạm chọn / kéo thân di chuyển / kéo 2 đầu co giãn)
                         effectTrackRow
+
+                        // Track 4: Văn bản / Chữ (chạm chọn / kéo thân di chuyển / kéo 2 đầu co giãn)
                         textTrackRow
                     }
-                    .frame(width: max(trackWidth + 120, geo.size.width), alignment: .leading)
+                    .frame(width: max(trackWidth + 140, geo.size.width), alignment: .leading)
                     .offset(x: contentOffsetX)
-                    .allowsHitTesting(true)
-                    .gesture(timelineScrubGesture)
 
-                    // Vạch trắng Playhead CỐ ĐỊNH ở chính giữa màn hình (giống CapCut)
+                    // Vạch trắng Playhead CỐ ĐỊNH chính giữa màn hình
                     VStack(spacing: 0) {
                         Circle()
                             .fill(Color.white)
-                            .frame(width: 7, height: 7)
+                            .frame(width: 8, height: 8)
                         Rectangle()
                             .fill(Color.white)
                             .frame(width: 2)
                     }
-                    .shadow(color: .black.opacity(0.75), radius: 2)
+                    .shadow(color: .black.opacity(0.8), radius: 2)
                     .position(x: halfW, y: geo.size.height * 0.5)
                     .allowsHitTesting(false)
                 }
+                .coordinateSpace(name: coordSpaceName)
                 .clipped()
                 .simultaneousGesture(
                     MagnificationGesture()
@@ -86,7 +105,7 @@ struct VideoTimelineView: View {
     }
 
     private var timelineScrubGesture: some Gesture {
-        DragGesture(minimumDistance: 2)
+        DragGesture(minimumDistance: 2, coordinateSpace: .named(coordSpaceName))
             .onChanged { value in
                 if scrubStartTime == nil {
                     if vm.isPlaying { vm.pause() }
@@ -101,46 +120,94 @@ struct VideoTimelineView: View {
             }
     }
 
-    // MARK: - Thanh phụ phía trên Timeline
+    // MARK: - Thanh công cụ nhanh phía trên Timeline
 
     private var topQuickBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
+            // Tắt âm gốc
             Button {
                 vm.commitMutation { $0.muteAllOriginalAudio.toggle() }
                 vm.showBanner(vm.project.muteAllOriginalAudio ? "Đã tắt âm thanh gốc của video" : "Đã bật lại âm thanh gốc")
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: vm.project.muteAllOriginalAudio ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     Text(vm.project.muteAllOriginalAudio ? "Âm gốc: Tắt" : "Tắt âm gốc")
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundColor(vm.project.muteAllOriginalAudio ? .black : .white)
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(vm.project.muteAllOriginalAudio ? Color.yellow : Color.white.opacity(0.14))
                 .clipShape(Capsule())
             }
 
-            // Nút Cắt nhanh tại vạch trắng (1 chạm sau khi kéo Timeline)
+            // Nút Cắt nhanh tại vạch trắng (cắt Video hoặc Âm thanh tùy mục đang chọn)
             Button {
                 vm.pause()
-                vm.splitSelectedVideoClipAtPlayhead()
+                if let audioID = vm.selectedAudioClipID {
+                    vm.splitAudioClipAtPlayhead(id: audioID)
+                } else {
+                    vm.splitSelectedVideoClipAtPlayhead()
+                }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: "scissors")
-                    Text("Cắt tại vạch")
-                        .font(.caption2.weight(.semibold))
+                    Text(vm.selectedAudioClipID != nil ? "Cắt nhạc" : "Cắt video")
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundColor(.white)
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(Color.pink.opacity(0.85))
+                .background(Color.pink.opacity(0.9))
                 .clipShape(Capsule())
+            }
+
+            // Nút mở chỉnh chi tiết nhanh cho mục Âm thanh / Hiệu ứng / Chữ đang chọn
+            if let audio = vm.selectedAudioClip, vm.selectedAudioClipID != nil {
+                Button {
+                    vm.pause()
+                    onTapAudioClip(audio)
+                } label: {
+                    Text("Sửa nhạc")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(red: 0.57, green: 0.65, blue: 0.98))
+                        .clipShape(Capsule())
+                }
+            } else if let eff = vm.selectedEffectClip, vm.selectedEffectClipID != nil {
+                Button {
+                    vm.pause()
+                    onTapEffectClip(eff)
+                } label: {
+                    Text("Sửa hiệu ứng")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(red: 0.96, green: 0.77, blue: 0.60))
+                        .clipShape(Capsule())
+                }
+            } else if let txt = vm.selectedTextClip, vm.selectedTextClipID != nil {
+                Button {
+                    vm.pause()
+                    onTapTextClip(txt)
+                } label: {
+                    Text("Sửa chữ")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(red: 0.35, green: 0.85, blue: 0.78))
+                        .clipShape(Capsule())
+                }
             }
 
             Spacer()
 
-            HStack(spacing: 6) {
+            // Zoom Timeline
+            HStack(spacing: 5) {
                 Button {
                     vm.pixelsPerSecond = max(24, vm.pixelsPerSecond - 12)
                 } label: {
@@ -148,9 +215,6 @@ struct VideoTimelineView: View {
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.8))
                 }
-                Text("\(Int(vm.pixelsPerSecond))px/s")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundColor(.white.opacity(0.55))
                 Button {
                     vm.pixelsPerSecond = min(150, vm.pixelsPerSecond + 12)
                 } label: {
@@ -161,6 +225,7 @@ struct VideoTimelineView: View {
             }
         }
         .padding(.horizontal, 12)
+        .frame(height: 28)
     }
 
     // MARK: - Thước thời gian chia theo giây
@@ -170,7 +235,8 @@ struct VideoTimelineView: View {
         let count = Int(ceil(totalSeconds / Double(stepSec)))
 
         return ZStack(alignment: .leading) {
-            Color.clear.frame(width: trackWidth, height: 20)
+            Color.white.opacity(0.03)
+                .frame(width: max(trackWidth + 80, 320), height: 26)
 
             ForEach(0...count, id: \.self) { idx in
                 let sec = idx * stepSec
@@ -178,30 +244,33 @@ struct VideoTimelineView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(vm.formatTime(Double(sec)))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundColor(.white.opacity(0.6))
+                        .foregroundColor(.white.opacity(0.65))
                     Rectangle()
-                        .fill(Color.white.opacity(0.35))
-                        .frame(width: 1, height: 4)
+                        .fill(Color.white.opacity(0.4))
+                        .frame(width: 1, height: 6)
                 }
                 .offset(x: x)
             }
         }
-        .frame(height: 20)
+        .frame(height: 26)
     }
 
-    // MARK: - TRACK 1: Video / Ảnh (Filmstrip nhiều khung hình + Trim 2 đầu trực tiếp)
+    // MARK: - TRACK 1: Video / Ảnh (Filmstrip + Trim 2 đầu + Nhấn giữ kéo đổi thứ tự Video 2 trước Video 1)
 
     private var videoTrackRow: some View {
         let placements = vm.project.computedVideoClipRanges()
 
         return ZStack(alignment: .leading) {
+            // Nền trống của Track 1 cho phép vuốt tua
             Color.white.opacity(0.05)
-                .frame(width: max(trackWidth, 260), height: 56)
+                .frame(width: max(trackWidth + 80, 320), height: 54)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                .gesture(timelineScrubGesture)
 
             ForEach(placements, id: \.clip.id) { item in
-                let x = CGFloat(item.start) * vm.pixelsPerSecond
-                let w = max(44, CGFloat(item.clip.effectiveDuration) * vm.pixelsPerSecond)
+                let isBeingDragged = (draggingVideoID == item.clip.id)
+                let baseX = CGFloat(item.start) * vm.pixelsPerSecond
+                let w = max(46, CGFloat(item.clip.effectiveDuration) * vm.pixelsPerSecond)
                 let isSelected = (vm.selectedVideoClipID == item.clip.id)
 
                 TimelineVideoClipCell(
@@ -209,35 +278,98 @@ struct VideoTimelineView: View {
                     clip: item.clip,
                     width: w,
                     pps: vm.pixelsPerSecond,
+                    coordSpaceName: coordSpaceName,
                     isSelected: isSelected,
+                    isDraggingReorder: isBeingDragged,
                     onSelect: {
                         vm.selectedVideoClipID = item.clip.id
                         vm.selectedAudioClipID = nil
                         vm.selectedEffectClipID = nil
                         vm.selectedTextClipID = nil
+                    },
+                    onScrubDragChanged: { deltaW in
+                        if scrubStartTime == nil {
+                            if vm.isPlaying { vm.pause() }
+                            scrubStartTime = vm.currentTime
+                        }
+                        let startT = scrubStartTime ?? vm.currentTime
+                        vm.seek(to: startT - Double(deltaW / max(1, vm.pixelsPerSecond)))
+                    },
+                    onScrubDragEnded: {
+                        scrubStartTime = nil
+                    },
+                    onReorderStarted: {
+                        if vm.isPlaying { vm.pause() }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        draggingVideoSnapshot = vm.project
+                        draggingVideoID = item.clip.id
+                        draggingVideoDeltaX = 0
+                        vm.selectedVideoClipID = item.clip.id
+                        vm.showBanner("Kéo sang trái/phải để đổi vị trí đoạn video")
+                    },
+                    onReorderChanged: { deltaX in
+                        draggingVideoDeltaX = deltaX
+                        let draggedCenterX = baseX + w * 0.5 + deltaX
+                        // Kiểm tra xem đã kéo vượt qua giữa đoạn lân cận chưa để hoán đổi tức thì
+                        if let curIdx = vm.project.videoClips.firstIndex(where: { $0.id == item.clip.id }) {
+                            if curIdx > 0 {
+                                let prev = placements[curIdx - 1]
+                                let prevMidX = CGFloat(prev.start + prev.clip.effectiveDuration * 0.5) * vm.pixelsPerSecond
+                                if draggedCenterX < prevMidX {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        vm.project.videoClips.swapAt(curIdx, curIdx - 1)
+                                    }
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    draggingVideoDeltaX = 0
+                                }
+                            }
+                            if curIdx < placements.count - 1 {
+                                let next = placements[curIdx + 1]
+                                let nextMidX = CGFloat(next.start + next.clip.effectiveDuration * 0.5) * vm.pixelsPerSecond
+                                if draggedCenterX > nextMidX {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        vm.project.videoClips.swapAt(curIdx, curIdx + 1)
+                                    }
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    draggingVideoDeltaX = 0
+                                }
+                            }
+                        }
+                    },
+                    onReorderEnded: {
+                        if let snap = draggingVideoSnapshot {
+                            vm.finishLiveMutation(previousSnapshot: snap)
+                        }
+                        draggingVideoID = nil
+                        draggingVideoDeltaX = 0
+                        draggingVideoSnapshot = nil
                     }
                 )
-                .offset(x: x)
+                .offset(x: baseX + (isBeingDragged ? draggingVideoDeltaX : 0))
+                .zIndex(isBeingDragged ? 20 : (isSelected ? 5 : 1))
             }
 
-            // Các nút Chuyển cảnh (icon 2 tam giác trắng giống mẫu CapCut) nằm giữa 2 đoạn clip
-            ForEach(0..<max(0, placements.count - 1), id: \.self) { idx in
-                let p = placements[idx]
-                let hasTransition = (p.clip.transitionAfter != nil)
-                let joinX = CGFloat(p.end) * vm.pixelsPerSecond - 13
+            // Các nút Chuyển cảnh `><` nằm giữa 2 đoạn clip (ẩn tạm lúc đang kéo đổi thứ tự)
+            if draggingVideoID == nil {
+                ForEach(0..<max(0, placements.count - 1), id: \.self) { idx in
+                    let p = placements[idx]
+                    let hasTransition = (p.clip.transitionAfter != nil)
+                    let joinX = CGFloat(p.end) * vm.pixelsPerSecond - 13
 
-                Button {
-                    onTapTransitionAfterClipIndex(idx)
-                } label: {
-                    Image(systemName: "arrowtriangle.right.and.line.vertical.and.arrowtriangle.left.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(hasTransition ? .white : .black)
-                        .frame(width: 26, height: 26)
-                        .background(hasTransition ? Color.pink : Color.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .shadow(color: .black.opacity(0.45), radius: 3)
+                    Button {
+                        onTapTransitionAfterClipIndex(idx)
+                    } label: {
+                        Image(systemName: "arrowtriangle.right.and.line.vertical.and.arrowtriangle.left.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(hasTransition ? .white : .black)
+                            .frame(width: 26, height: 26)
+                            .background(hasTransition ? Color.pink : Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .shadow(color: .black.opacity(0.45), radius: 3)
+                    }
+                    .offset(x: max(0, joinX))
+                    .zIndex(12)
                 }
-                .offset(x: max(0, joinX))
             }
 
             // Nút `+` trắng ở cuối Track 1
@@ -253,27 +385,30 @@ struct VideoTimelineView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
             .offset(x: endX)
+            .zIndex(12)
         }
-        .frame(height: 56)
+        .frame(height: 54)
     }
 
-    // MARK: - TRACK 2: Âm thanh (kéo di chuyển + kéo dài/thu ngắn trực tiếp + Waveform)
+    // MARK: - TRACK 2: Âm thanh (chạm chọn ngay + nắm kéo di chuyển trực tiếp + kéo 2 đầu co giãn)
 
     private var audioTrackRow: some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.white.opacity(0.04))
-                .frame(width: max(trackWidth, 260), height: 40)
+                .frame(width: max(trackWidth + 80, 320), height: 38)
+                .gesture(timelineScrubGesture)
 
             if vm.project.audioClips.isEmpty {
                 Text("♪ Track Âm thanh (nhấn nút Âm thanh bên dưới để thêm nhạc)")
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.4))
                     .padding(.leading, 10)
+                    .allowsHitTesting(false)
             } else {
                 ForEach(vm.project.audioClips) { audio in
                     let x = CGFloat(audio.startTime) * vm.pixelsPerSecond
-                    let w = max(64, CGFloat(audio.effectiveDuration) * vm.pixelsPerSecond)
+                    let w = max(68, CGFloat(audio.effectiveDuration) * vm.pixelsPerSecond)
                     let isSelected = (vm.selectedAudioClipID == audio.id)
 
                     TimelineAudioClipCell(
@@ -281,6 +416,7 @@ struct VideoTimelineView: View {
                         clip: audio,
                         width: w,
                         pps: vm.pixelsPerSecond,
+                        coordSpaceName: coordSpaceName,
                         isSelected: isSelected,
                         onSelect: {
                             vm.selectedAudioClipID = audio.id
@@ -293,29 +429,32 @@ struct VideoTimelineView: View {
                         }
                     )
                     .offset(x: x)
+                    .zIndex(isSelected ? 10 : 2)
                 }
             }
         }
-        .frame(height: 40)
+        .frame(height: 38)
     }
 
-    // MARK: - TRACK 3: Hiệu ứng (kéo di chuyển + kéo dài/thu ngắn trực tiếp)
+    // MARK: - TRACK 3: Hiệu ứng (chạm chọn ngay + nắm kéo di chuyển trực tiếp + kéo 2 đầu co giãn)
 
     private var effectTrackRow: some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.white.opacity(0.04))
-                .frame(width: max(trackWidth, 260), height: 36)
+                .frame(width: max(trackWidth + 80, 320), height: 34)
+                .gesture(timelineScrubGesture)
 
             if vm.project.effectClips.isEmpty {
                 Text("✦ Track Hiệu ứng (Tuyết, Mưa, Cánh hoa, Bokeh...)")
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.4))
                     .padding(.leading, 10)
+                    .allowsHitTesting(false)
             } else {
                 ForEach(vm.project.effectClips) { eff in
                     let x = CGFloat(eff.startTime) * vm.pixelsPerSecond
-                    let w = max(60, CGFloat(eff.duration) * vm.pixelsPerSecond)
+                    let w = max(64, CGFloat(eff.duration) * vm.pixelsPerSecond)
                     let isSelected = (vm.selectedEffectClipID == eff.id)
 
                     DraggableRangeBarCell(
@@ -323,8 +462,9 @@ struct VideoTimelineView: View {
                         startTime: eff.startTime,
                         duration: eff.duration,
                         width: w,
-                        height: 34,
+                        height: 32,
                         pps: vm.pixelsPerSecond,
+                        coordSpaceName: coordSpaceName,
                         isSelected: isSelected,
                         backgroundColor: Color(red: 0.96, green: 0.77, blue: 0.60),
                         iconName: eff.effectType.iconName,
@@ -348,29 +488,32 @@ struct VideoTimelineView: View {
                         }
                     )
                     .offset(x: x)
+                    .zIndex(isSelected ? 10 : 2)
                 }
             }
         }
-        .frame(height: 36)
+        .frame(height: 34)
     }
 
-    // MARK: - TRACK 4: Văn bản / Chữ (kéo di chuyển + kéo dài/thu ngắn trực tiếp)
+    // MARK: - TRACK 4: Văn bản / Chữ (chạm chọn ngay + nắm kéo di chuyển trực tiếp + kéo 2 đầu co giãn)
 
     private var textTrackRow: some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.white.opacity(0.04))
-                .frame(width: max(trackWidth, 260), height: 32)
+                .frame(width: max(trackWidth + 80, 320), height: 32)
+                .gesture(timelineScrubGesture)
 
             if vm.project.textClips.isEmpty {
                 Text("Aa Track Văn bản (nhấn nút Văn bản để thêm chữ)")
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.4))
                     .padding(.leading, 10)
+                    .allowsHitTesting(false)
             } else {
                 ForEach(vm.project.textClips) { txt in
                     let x = CGFloat(txt.startTime) * vm.pixelsPerSecond
-                    let w = max(60, CGFloat(txt.duration) * vm.pixelsPerSecond)
+                    let w = max(64, CGFloat(txt.duration) * vm.pixelsPerSecond)
                     let isSelected = (vm.selectedTextClipID == txt.id)
 
                     DraggableRangeBarCell(
@@ -380,6 +523,7 @@ struct VideoTimelineView: View {
                         width: w,
                         height: 30,
                         pps: vm.pixelsPerSecond,
+                        coordSpaceName: coordSpaceName,
                         isSelected: isSelected,
                         backgroundColor: Color(red: 0.35, green: 0.85, blue: 0.78),
                         iconName: "textformat",
@@ -403,6 +547,7 @@ struct VideoTimelineView: View {
                         }
                     )
                     .offset(x: x)
+                    .zIndex(isSelected ? 10 : 2)
                 }
             }
         }
@@ -410,20 +555,29 @@ struct VideoTimelineView: View {
     }
 }
 
-// MARK: - Cell Video/Ảnh với dải Filmstrip nhiều khung hình + Tay cầm Trim trái/phải trực tiếp
+// MARK: - Cell Video/Ảnh: Filmstrip nhiều khung hình + Trim 2 đầu + Nhấn giữ 0.25s để nắm thả đổi thứ tự
 
 private struct TimelineVideoClipCell: View {
     @ObservedObject var vm: VideoEditorViewModel
     let clip: VideoTimelineClip
     let width: CGFloat
     let pps: CGFloat
+    let coordSpaceName: String
     let isSelected: Bool
+    let isDraggingReorder: Bool
+
     let onSelect: () -> Void
+    let onScrubDragChanged: (CGFloat) -> Void
+    let onScrubDragEnded: () -> Void
+    let onReorderStarted: () -> Void
+    let onReorderChanged: (CGFloat) -> Void
+    let onReorderEnded: () -> Void
 
     @State private var filmstrip: [UIImage] = []
-    @State private var dragSnapshot: VideoProject? = nil
+    @State private var trimSnapshot: VideoProject? = nil
     @State private var initTrimStart: Double = 0
     @State private var initTrimEnd: Double = 0
+    @State private var didStartReorder: Bool = false
 
     private let tileWidth: CGFloat = 46
 
@@ -433,7 +587,7 @@ private struct TimelineVideoClipCell: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            // Dải Filmstrip nối tiếp các ô khung hình theo thời gian (không bị kéo dãn 1 ảnh)
+            // Dải Filmstrip nhiều khung hình nối tiếp
             if !filmstrip.isEmpty {
                 HStack(spacing: 0) {
                     ForEach(0..<tileCount, id: \.self) { idx in
@@ -441,18 +595,18 @@ private struct TimelineVideoClipCell: View {
                         Image(uiImage: filmstrip[imgIndex])
                             .resizable()
                             .scaledToFill()
-                            .frame(width: tileWidth, height: 54)
+                            .frame(width: tileWidth, height: 52)
                             .clipped()
                     }
                 }
-                .frame(width: width, height: 54, alignment: .leading)
+                .frame(width: width, height: 52, alignment: .leading)
                 .clipped()
             } else {
                 Color.gray.opacity(0.32)
-                    .frame(width: width, height: 54)
+                    .frame(width: width, height: 52)
             }
 
-            // Nhãn thông số ngắn (tốc độ / đảo ngược / thời lượng)
+            // Nhãn thông số ngắn
             HStack(spacing: 4) {
                 if clip.isReversed {
                     Image(systemName: "backward.fill")
@@ -468,32 +622,76 @@ private struct TimelineVideoClipCell: View {
             .foregroundColor(.white)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(Color.black.opacity(0.62))
+            .background(Color.black.opacity(0.65))
             .clipShape(Capsule())
             .padding(.leading, isSelected ? 20 : 5)
             .padding(.bottom, 4)
 
-            // 2 Tay cầm Trim trái / phải khi đang chọn đoạn Video/Ảnh
-            if isSelected {
+            // 2 Tay cầm Trim trái / phải khi đang chọn (dùng TIMELINE_SPACE nên kéo siêu mượt)
+            if isSelected && !isDraggingReorder {
                 HStack {
-                    trimHandleView(isLeft: true)
+                    trimHandleView
                         .highPriorityGesture(leftTrimGesture)
                     Spacer()
-                    trimHandleView(isLeft: false)
+                    trimHandleView
                         .highPriorityGesture(rightTrimGesture)
                 }
-                .frame(width: width, height: 54)
+                .frame(width: width, height: 52)
             }
         }
-        .frame(width: width, height: 54)
+        .frame(width: width, height: 52)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(isSelected ? Color.white : Color.white.opacity(0.22), lineWidth: isSelected ? 2.5 : 1)
+                .stroke(
+                    isDraggingReorder ? Color.yellow : (isSelected ? Color.white : Color.white.opacity(0.22)),
+                    lineWidth: (isDraggingReorder || isSelected) ? 2.5 : 1
+                )
         )
+        .scaleEffect(isDraggingReorder ? 1.06 : 1.0)
+        .shadow(color: isDraggingReorder ? Color.black.opacity(0.6) : .clear, radius: 6)
+        .contentShape(Rectangle())
         .onTapGesture {
             onSelect()
         }
+        // Nhấn giữ 0.25s rồi kéo để nắm thả đổi thứ tự Video 2 ra trước Video 1; vuốt nhanh bình thường để tua Timeline
+        .gesture(
+            LongPressGesture(minimumDuration: 0.25)
+                .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(coordSpaceName)))
+                .onChanged { value in
+                    switch value {
+                    case .first(true):
+                        break
+                    case .second(true, let drag):
+                        if !didStartReorder {
+                            didStartReorder = true
+                            onReorderStarted()
+                        }
+                        if let drag = drag {
+                            onReorderChanged(drag.translation.width)
+                        }
+                    default:
+                        break
+                    }
+                }
+                .onEnded { _ in
+                    if didStartReorder {
+                        didStartReorder = false
+                        onReorderEnded()
+                    }
+                }
+        )
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: .named(coordSpaceName))
+                .onChanged { val in
+                    guard !didStartReorder else { return }
+                    onScrubDragChanged(val.translation.width)
+                }
+                .onEnded { _ in
+                    guard !didStartReorder else { return }
+                    onScrubDragEnded()
+                }
+        )
         .task(id: "\(clip.relativePath)_\(tileCount)_\(Int(clip.trimStart * 2))_\(Int(clip.trimEnd * 2))") {
             let url = VideoProjectStore.resolveURL(for: clip.relativePath)
             filmstrip = await VideoFilmstripGenerator.shared.frames(
@@ -506,23 +704,23 @@ private struct TimelineVideoClipCell: View {
         }
     }
 
-    private func trimHandleView(isLeft: Bool) -> some View {
+    private var trimHandleView: some View {
         ZStack {
             Rectangle()
                 .fill(Color.white)
-                .frame(width: 16, height: 54)
+                .frame(width: 18, height: 52)
             Capsule()
-                .fill(Color.black.opacity(0.7))
+                .fill(Color.black.opacity(0.75))
                 .frame(width: 3, height: 22)
         }
-        .contentShape(Rectangle().inset(by: -6))
+        .contentShape(Rectangle().inset(by: -8))
     }
 
     private var leftTrimGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
-                if dragSnapshot == nil {
-                    dragSnapshot = vm.project
+                if trimSnapshot == nil {
+                    trimSnapshot = vm.project
                     initTrimStart = clip.trimStart
                     initTrimEnd = clip.trimEnd
                 }
@@ -542,18 +740,18 @@ private struct TimelineVideoClipCell: View {
                 }, refreshPreview: true)
             }
             .onEnded { _ in
-                if let snap = dragSnapshot {
+                if let snap = trimSnapshot {
                     vm.finishLiveMutation(previousSnapshot: snap)
                 }
-                dragSnapshot = nil
+                trimSnapshot = nil
             }
     }
 
     private var rightTrimGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
-                if dragSnapshot == nil {
-                    dragSnapshot = vm.project
+                if trimSnapshot == nil {
+                    trimSnapshot = vm.project
                     initTrimStart = clip.trimStart
                     initTrimEnd = clip.trimEnd
                 }
@@ -573,21 +771,22 @@ private struct TimelineVideoClipCell: View {
                 }, refreshPreview: true)
             }
             .onEnded { _ in
-                if let snap = dragSnapshot {
+                if let snap = trimSnapshot {
                     vm.finishLiveMutation(previousSnapshot: snap)
                 }
-                dragSnapshot = nil
+                trimSnapshot = nil
             }
     }
 }
 
-// MARK: - Cell Âm thanh (kéo thân để di chuyển + kéo 2 đầu để kéo dài/thu ngắn + Waveform thật)
+// MARK: - Cell Âm thanh: Chạm chọn ngay + Nắm kéo di chuyển ngay + Kéo 2 đầu co giãn mượt bằng TIMELINE_SPACE
 
 private struct TimelineAudioClipCell: View {
     @ObservedObject var vm: VideoEditorViewModel
     let clip: AudioTimelineClip
     let width: CGFloat
     let pps: CGFloat
+    let coordSpaceName: String
     let isSelected: Bool
     let onSelect: () -> Void
     let onOpenEdit: () -> Void
@@ -610,12 +809,13 @@ private struct TimelineAudioClipCell: View {
                     ForEach(Array(waveform.enumerated()), id: \.offset) { _, amp in
                         Capsule()
                             .fill(Color(red: 0.25, green: 0.34, blue: 0.78).opacity(0.55))
-                            .frame(width: 2, height: max(4, CGFloat(amp) * 26))
+                            .frame(width: 2, height: max(4, CGFloat(amp) * 24))
                     }
                 }
                 .padding(.horizontal, 6)
                 .frame(width: width, height: 36, alignment: .leading)
                 .clipped()
+                .allowsHitTesting(false)
             }
 
             HStack(spacing: 5) {
@@ -625,23 +825,11 @@ private struct TimelineAudioClipCell: View {
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if isSelected && width > 90 {
-                    Button {
-                        onOpenEdit()
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(.white)
-                            .padding(4)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
-                    }
-                    .padding(.trailing, 14)
-                }
             }
             .foregroundColor(.black.opacity(0.88))
-            .padding(.leading, isSelected ? 20 : 8)
-            .padding(.trailing, 6)
+            .padding(.leading, isSelected ? 22 : 8)
+            .padding(.trailing, isSelected ? 22 : 8)
+            .allowsHitTesting(false)
 
             // Tay cầm kéo dài / thu ngắn 2 đầu khi đang chọn
             if isSelected {
@@ -659,8 +847,9 @@ private struct TimelineAudioClipCell: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+                .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2.5)
         )
+        .contentShape(Rectangle())
         .onTapGesture {
             if isSelected {
                 onOpenEdit()
@@ -668,7 +857,8 @@ private struct TimelineAudioClipCell: View {
                 onSelect()
             }
         }
-        .highPriorityGesture(moveBodyGesture, including: isSelected ? .all : .none)
+        // Luôn cho phép nắm kéo di chuyển trực tiếp (tự chọn luôn nếu chưa chọn)
+        .gesture(moveBodyGesture)
         .task(id: clip.relativePath) {
             let url = VideoProjectStore.resolveURL(for: clip.relativePath)
             let barCount = max(20, Int(width / 5))
@@ -678,16 +868,17 @@ private struct TimelineAudioClipCell: View {
 
     private func edgeHandle(height: CGFloat) -> some View {
         ZStack {
-            Rectangle().fill(Color.white).frame(width: 15, height: height)
-            Capsule().fill(Color.black.opacity(0.7)).frame(width: 3, height: 16)
+            Rectangle().fill(Color.white).frame(width: 18, height: height)
+            Capsule().fill(Color.black.opacity(0.75)).frame(width: 3, height: 16)
         }
-        .contentShape(Rectangle().inset(by: -6))
+        .contentShape(Rectangle().inset(by: -8))
     }
 
     private var moveBodyGesture: some Gesture {
-        DragGesture(minimumDistance: 3)
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
                 if dragSnapshot == nil {
+                    onSelect()
                     dragSnapshot = vm.project
                     initStartTime = clip.startTime
                 }
@@ -706,7 +897,7 @@ private struct TimelineAudioClipCell: View {
     }
 
     private var leftResizeGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
                 if dragSnapshot == nil {
                     dragSnapshot = vm.project
@@ -732,7 +923,7 @@ private struct TimelineAudioClipCell: View {
     }
 
     private var rightResizeGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
                 if dragSnapshot == nil {
                     dragSnapshot = vm.project
@@ -759,7 +950,7 @@ private struct TimelineAudioClipCell: View {
     }
 }
 
-// MARK: - Cell chung cho Track 3 (Hiệu ứng) & Track 4 (Văn bản): kéo di chuyển + kéo dài/thu ngắn 2 đầu trực tiếp
+// MARK: - Cell chung cho Track 3 (Hiệu ứng) & Track 4 (Văn bản): Chạm chọn ngay + Nắm kéo di chuyển ngay + Kéo 2 đầu co giãn
 
 private struct DraggableRangeBarCell: View {
     @ObservedObject var vm: VideoEditorViewModel
@@ -768,6 +959,7 @@ private struct DraggableRangeBarCell: View {
     let width: CGFloat
     let height: CGFloat
     let pps: CGFloat
+    let coordSpaceName: String
     let isSelected: Bool
     let backgroundColor: Color
     let iconName: String
@@ -792,23 +984,11 @@ private struct DraggableRangeBarCell: View {
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if isSelected && width > 86 {
-                    Button {
-                        onOpenEdit()
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(.white)
-                            .padding(4)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
-                    }
-                    .padding(.trailing, 14)
-                }
             }
             .foregroundColor(.black.opacity(0.88))
-            .padding(.leading, isSelected ? 20 : 8)
-            .padding(.trailing, 6)
+            .padding(.leading, isSelected ? 22 : 8)
+            .padding(.trailing, isSelected ? 22 : 8)
+            .allowsHitTesting(false)
 
             // 2 Tay cầm kéo dài / thu ngắn khi đang chọn
             if isSelected {
@@ -826,8 +1006,9 @@ private struct DraggableRangeBarCell: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+                .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2.5)
         )
+        .contentShape(Rectangle())
         .onTapGesture {
             if isSelected {
                 onOpenEdit()
@@ -835,21 +1016,23 @@ private struct DraggableRangeBarCell: View {
                 onSelect()
             }
         }
-        .highPriorityGesture(moveBodyGesture, including: isSelected ? .all : .none)
+        // Luôn cho phép nắm kéo di chuyển trực tiếp (tự chọn luôn nếu chưa chọn)
+        .gesture(moveBodyGesture)
     }
 
     private var edgeHandle: some View {
         ZStack {
-            Rectangle().fill(Color.white).frame(width: 15, height: height)
-            Capsule().fill(Color.black.opacity(0.7)).frame(width: 3, height: height * 0.45)
+            Rectangle().fill(Color.white).frame(width: 18, height: height)
+            Capsule().fill(Color.black.opacity(0.75)).frame(width: 3, height: height * 0.48)
         }
-        .contentShape(Rectangle().inset(by: -6))
+        .contentShape(Rectangle().inset(by: -8))
     }
 
     private var moveBodyGesture: some Gesture {
-        DragGesture(minimumDistance: 3)
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
                 if dragSnapshot == nil {
+                    onSelect()
                     dragSnapshot = vm.project
                     initStart = startTime
                     initDur = duration
@@ -865,7 +1048,7 @@ private struct DraggableRangeBarCell: View {
     }
 
     private var leftResizeGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
                 if dragSnapshot == nil {
                     dragSnapshot = vm.project
@@ -885,7 +1068,7 @@ private struct DraggableRangeBarCell: View {
     }
 
     private var rightResizeGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(coordSpaceName))
             .onChanged { val in
                 if dragSnapshot == nil {
                     dragSnapshot = vm.project
