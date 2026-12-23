@@ -193,6 +193,7 @@ struct ImageEditorView: View {
     @State private var showingCropSheet: Bool = false
     @State private var showingLegStretchSheet: Bool = false
     @State private var showingOutpaintSheet: Bool = false
+    @State private var showingSeamlessBlendSheet: Bool = false
     @State private var errorMessage: String?
 
     // Chế độ chạm xóa mụn, nốt ruồi, vết dơ
@@ -324,12 +325,29 @@ struct ImageEditorView: View {
                             }
 
                             presetButton(
+                                title: "Chỉ chỉnh người",
+                                icon: "person.fill.viewfinder",
+                                active: settings.adjustPersonOnly
+                            ) {
+                                settings.adjustPersonOnly.toggle()
+                            }
+
+                            presetButton(
                                 title: "Bung rộng ảnh",
                                 icon: "arrow.up.and.down.square",
                                 active: false
                             ) {
                                 isSpotHealMode = false
                                 showingOutpaintSheet = true
+                            }
+
+                            presetButton(
+                                title: "Liền lạc ảnh",
+                                icon: "person.2.crop.square.stack",
+                                active: false
+                            ) {
+                                isSpotHealMode = false
+                                showingSeamlessBlendSheet = true
                             }
 
                             presetButton(
@@ -409,6 +427,17 @@ struct ImageEditorView: View {
                     // Thanh trượt tinh chỉnh chi tiết
                     ScrollView {
                         VStack(spacing: 12) {
+                            Toggle(isOn: $settings.adjustPersonOnly) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "person.fill.viewfinder")
+                                        .foregroundColor(settings.adjustPersonOnly ? .yellow : .white.opacity(0.75))
+                                    Text("Chỉ chỉnh thân người (giữ nguyên nền)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.white)
+                                }
+                            }
+                            .tint(.yellow)
+
                             sliderRow(title: "Làm đẹp", value: $settings.beauty, range: 0...1.0)
                             sliderRow(title: "Mịn da", value: $settings.skinSmooth, range: 0...1.0)
                             sliderRow(title: "Độ nét", value: $settings.sharpness, range: 0...2.0)
@@ -483,6 +512,16 @@ struct ImageEditorView: View {
                         originalImage = expandedImage
                         previewBaseImage = expandedImage
                         previewImage = expandedImage
+                        settings = ImageEditSettings()
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $showingSeamlessBlendSheet) {
+                if let img = previewImage ?? originalImage {
+                    SeamlessBodyBlendView(sourceImage: img) { blendedImage in
+                        originalImage = blendedImage
+                        previewBaseImage = blendedImage
+                        previewImage = blendedImage
                         settings = ImageEditSettings()
                     }
                 }

@@ -594,6 +594,38 @@ struct TransitionLibrarySheet: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
+                // Nút chọn nhanh chuyển cảnh nổi bật: Liền cảnh (Morph) để dễ thấy ngay khi mở bảng
+                Button {
+                    selectedCategory = .advanced
+                    selectedType = .seamlessFlow
+                } label: {
+                    HStack(spacing: 10) {
+                        AnimatedTransitionDemoView(type: .seamlessFlow)
+                            .frame(width: 54, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("✨ Liền cảnh (Morph) — Nối mượt không khớp")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.white)
+                            Text("Chuyển mượt khung cuối video 1 sang khung đầu video 2 bằng GPU")
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.8))
+                        }
+                        Spacer()
+                        Image(systemName: selectedType == .seamlessFlow ? "checkmark.circle.fill" : "chevron.right")
+                            .foregroundColor(selectedType == .seamlessFlow ? .yellow : .white.opacity(0.8))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        LinearGradient(colors: [Color.pink, Color.purple], startPoint: .leading, endPoint: .trailing)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+
                 ScrollView {
                     LazyVGrid(columns: cols, spacing: 10) {
                         ForEach(transitionsInCategory) { trans in

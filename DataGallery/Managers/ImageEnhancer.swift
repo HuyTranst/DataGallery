@@ -35,6 +35,7 @@ struct ImageEditSettings: Equatable {
     var upscaleFactor: Double = 1.0  // 1.0, 2.0, 4.0
     var autoEnhance: Bool = false
     var useCoreMLRealESRGAN: Bool = false
+    var adjustPersonOnly: Bool = false // Tự nhận diện thân người (Vision AI), chỉ chỉnh sáng/màu/làm đẹp trên người, giữ nguyên nền
     var healingSpots: [HealingSpot] = []
     var cropRectNormalized: CGRect? = nil
     var legStretch: LegStretchConfig = LegStretchConfig()
@@ -54,6 +55,33 @@ final class ImageEnhancer {
 
     var isRealESRGANAvailable: Bool {
         Bundle.main.url(forResource: "RealESRGANx4v3", withExtension: "mlmodelc") != nil
+    }
+
+    /// Tự động tách toàn bộ thân người khỏi nền bằng Apple Vision AI (chạy 100% local trên Neural Engine iOS 15+)
+    static func generatePersonMask(for ciImage: CIImage, context: CIContext) -> CIImage? {
+        guard let cgImg = context.createCGImage(ciImage, from: ciImage.extent) else { return nil }
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = .accurate
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+
+        let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+        do {
+            try handler.perform([request])
+            guard let pixelBuffer = request.results?.first?.pixelBuffer else { return nil }
+            let rawMask = CIImage(cvPixelBuffer: pixelBuffer)
+            let sx = ciImage.extent.width / max(1, rawMask.extent.width)
+            let sy = ciImage.extent.height / max(1, rawMask.extent.height)
+            var scaled = rawMask.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+            scaled = scaled.transformed(by: CGAffineTransform(translationX: ciImage.extent.minX - scaled.extent.minX,
+                                                              y: ciImage.extent.minY - scaled.extent.minY))
+            // Làm mềm biên mask nhẹ để chuyển tiếp giữa người và nền tự nhiên, không lộ răng cưa
+            let blur = CIFilter.gaussianBlur()
+            blur.inputImage = scaled.clampedToExtent()
+            blur.radius = Float(max(1.5, min(6.0, ciImage.extent.width * 0.0025)))
+            return blur.outputImage?.cropped(to: ciImage.extent) ?? scaled.cropped(to: ciImage.extent)
+        } catch {
+            return nil
+        }
     }
 
     private func loadESRGANModel() throws -> MLModel {
@@ -230,6 +258,11 @@ final class ImageEnhancer {
                         }
                     }
 
+                    let baseBeforeAdjust = ciImage
+                    let personMaskForAdjust: CIImage? = settings.adjustPersonOnly
+                        ? Self.generatePersonMask(for: baseBeforeAdjust, context: self.context)
+                        : nil
+
                     if settings.autoEnhance {
                         let filters = ciImage.autoAdjustmentFilters(options: [
                             .enhance: true,
@@ -289,6 +322,17 @@ final class ImageEnhancer {
                         unsharp.radius = 1.8
                         unsharp.intensity = Float(settings.sharpness * 0.45)
                         if let out = unsharp.outputImage {
+                            ciImage = out
+                        }
+                    }
+
+                    // Nếu bật "Chỉ chỉnh người": trộn ảnh đã chỉnh với nền gốc bằng Person Segmentation Mask mềm
+                    if settings.adjustPersonOnly, let mask = personMaskForAdjust {
+                        let blend = CIFilter.blendWithMask()
+                        blend.inputImage = ciImage
+                        blend.backgroundImage = baseBeforeAdjust
+                        blend.maskImage = mask
+                        if let out = blend.outputImage?.cropped(to: baseBeforeAdjust.extent) {
                             ciImage = out
                         }
                     }
