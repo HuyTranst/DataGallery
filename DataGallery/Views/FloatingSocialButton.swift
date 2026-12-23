@@ -102,7 +102,7 @@ struct FloatingSocialButton: View {
             info = AlbumProfileInfo()
             return
         }
-        info = dataManager.albumInfo(for: album)
+        info = dataManager.loadAlbumInfo(for: album)
     }
 
     private func buildURL(raw: String, defaultPrefix: String) -> URL? {
