@@ -127,6 +127,18 @@ struct AnimatedTransitionDemoView: View {
                     sceneA.scaleEffect(x: 1.0 + m * 0.35, y: 1.0).blur(radius: m * 5.0).opacity(1.0 - p)
                     sceneB.scaleEffect(x: 1.0 + m * 0.35, y: 1.0).blur(radius: m * 5.0).opacity(p)
 
+                case .seamlessFlow:
+                    let bell = sin(p * .pi)
+                    sceneA
+                        .scaleEffect(1.0 + p * 0.16)
+                        .blur(radius: bell * 3.5)
+                        .opacity(1.0 - p)
+                    sceneB
+                        .scaleEffect(1.16 - p * 0.16)
+                        .blur(radius: bell * 3.5)
+                        .opacity(p)
+                    Color.white.opacity(bell * 0.18)
+
                 case .distortion:
                     let d = sin(p * .pi)
                     sceneA.scaleEffect(x: 1.0 + d * 0.25, y: 1.0 - d * 0.2).rotationEffect(.degrees(d * 10)).opacity(1.0 - p)

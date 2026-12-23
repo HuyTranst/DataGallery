@@ -42,7 +42,9 @@ struct VideoTimelineView: View {
             // Khu vực Timeline với vạch trắng cố định ở giữa màn hình
             GeometryReader { geo in
                 let halfW = geo.size.width * 0.5
-                let contentOffsetX = halfW - CGFloat(vm.currentTime) * vm.pixelsPerSecond
+                let contentOffsetX: CGFloat = (draggingVideoID != nil)
+                    ? 16
+                    : (halfW - CGFloat(vm.currentTime) * vm.pixelsPerSecond)
 
                 ZStack(alignment: .topLeading) {
                     // Lớp nền riêng để vuốt tua Timeline (KHÔNG gắn gesture đè lên các thanh item con)
@@ -267,10 +269,18 @@ struct VideoTimelineView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .gesture(timelineScrubGesture)
 
-            ForEach(placements, id: \.clip.id) { item in
+            let isCompactReorder = (draggingVideoID != nil)
+            let compactW: CGFloat = 62
+            let compactStride: CGFloat = 68
+
+            ForEach(Array(placements.enumerated()), id: \.element.clip.id) { idx, item in
                 let isBeingDragged = (draggingVideoID == item.clip.id)
-                let baseX = CGFloat(item.start) * vm.pixelsPerSecond
-                let w = max(46, CGFloat(item.clip.effectiveDuration) * vm.pixelsPerSecond)
+                let baseX: CGFloat = isCompactReorder
+                    ? CGFloat(idx) * compactStride
+                    : CGFloat(item.start) * vm.pixelsPerSecond
+                let w: CGFloat = isCompactReorder
+                    ? compactW
+                    : max(46, CGFloat(item.clip.effectiveDuration) * vm.pixelsPerSecond)
                 let isSelected = (vm.selectedVideoClipID == item.clip.id)
 
                 TimelineVideoClipCell(
@@ -302,19 +312,20 @@ struct VideoTimelineView: View {
                         if vm.isPlaying { vm.pause() }
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         draggingVideoSnapshot = vm.project
-                        draggingVideoID = item.clip.id
-                        draggingVideoDeltaX = 0
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            draggingVideoID = item.clip.id
+                            draggingVideoDeltaX = 0
+                        }
                         vm.selectedVideoClipID = item.clip.id
-                        vm.showBanner("Kéo sang trái/phải để đổi vị trí đoạn video")
+                        vm.showBanner("Đã thu gọn các đoạn — kéo trái/phải để đổi thứ tự")
                     },
                     onReorderChanged: { deltaX in
                         draggingVideoDeltaX = deltaX
-                        let draggedCenterX = baseX + w * 0.5 + deltaX
-                        // Kiểm tra xem đã kéo vượt qua giữa đoạn lân cận chưa để hoán đổi tức thì
+                        let draggedCenterX = baseX + compactW * 0.5 + deltaX
+                        // Hoán đổi mượt dựa trên vị trí thu gọn đồng đều (dù video gốc dài bao nhiêu cũng thả cực dễ!)
                         if let curIdx = vm.project.videoClips.firstIndex(where: { $0.id == item.clip.id }) {
                             if curIdx > 0 {
-                                let prev = placements[curIdx - 1]
-                                let prevMidX = CGFloat(prev.start + prev.clip.effectiveDuration * 0.5) * vm.pixelsPerSecond
+                                let prevMidX = CGFloat(curIdx - 1) * compactStride + compactW * 0.5
                                 if draggedCenterX < prevMidX {
                                     withAnimation(.easeInOut(duration: 0.15)) {
                                         vm.project.videoClips.swapAt(curIdx, curIdx - 1)
@@ -324,8 +335,7 @@ struct VideoTimelineView: View {
                                 }
                             }
                             if curIdx < placements.count - 1 {
-                                let next = placements[curIdx + 1]
-                                let nextMidX = CGFloat(next.start + next.clip.effectiveDuration * 0.5) * vm.pixelsPerSecond
+                                let nextMidX = CGFloat(curIdx + 1) * compactStride + compactW * 0.5
                                 if draggedCenterX > nextMidX {
                                     withAnimation(.easeInOut(duration: 0.15)) {
                                         vm.project.videoClips.swapAt(curIdx, curIdx + 1)
@@ -340,8 +350,10 @@ struct VideoTimelineView: View {
                         if let snap = draggingVideoSnapshot {
                             vm.finishLiveMutation(previousSnapshot: snap)
                         }
-                        draggingVideoID = nil
-                        draggingVideoDeltaX = 0
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            draggingVideoID = nil
+                            draggingVideoDeltaX = 0
+                        }
                         draggingVideoSnapshot = nil
                     }
                 )

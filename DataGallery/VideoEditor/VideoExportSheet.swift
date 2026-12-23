@@ -168,6 +168,9 @@ struct VideoExportSheet: View {
             }
             .onAppear {
                 settings.aspectRatio = vm.project.aspectRatio
+                if settings.targetAlbumName.isEmpty, let defAlbum = vm.project.defaultAlbumName, !defAlbum.isEmpty {
+                    settings.targetAlbumName = defAlbum
+                }
                 if settings.outputFileName.isEmpty {
                     let df = DateFormatter()
                     df.dateFormat = "yyyyMMdd_HHmm"

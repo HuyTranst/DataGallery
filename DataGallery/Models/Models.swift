@@ -46,4 +46,18 @@ struct AlbumItem: Identifiable, Hashable {
 struct AlbumProfileInfo: Codable, Equatable {
     var tiktok: String = ""
     var facebook: String = ""
+    var instagram: String = ""
+
+    init(tiktok: String = "", facebook: String = "", instagram: String = "") {
+        self.tiktok = tiktok
+        self.facebook = facebook
+        self.instagram = instagram
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tiktok = try c.decodeIfPresent(String.self, forKey: .tiktok) ?? ""
+        facebook = try c.decodeIfPresent(String.self, forKey: .facebook) ?? ""
+        instagram = try c.decodeIfPresent(String.self, forKey: .instagram) ?? ""
+    }
 }

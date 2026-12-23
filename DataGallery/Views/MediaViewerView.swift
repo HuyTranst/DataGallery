@@ -85,8 +85,11 @@ struct MediaViewerView: View {
                 }
             }
 
-            // Thanh điều khiển phía trên
+            // Thanh điều khiển phía trên + Biểu tượng nổi TikTok/Facebook/Instagram (ẩn hiện theo click màn hình)
             if showControls {
+                FloatingSocialButton(albumName: currentItem?.albumName)
+                    .environmentObject(dataManager)
+
                 VStack {
                     topBar
                     Spacer()
@@ -295,16 +298,12 @@ struct MediaViewerView: View {
                         isSlideshowRunning.toggle()
                         elapsedSinceLastSlide = 0
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: isSlideshowRunning ? "pause.fill" : "play.fill")
-                            Text(isSlideshowRunning ? "Dừng lướt" : "Tự chuyển ảnh")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundColor(isSlideshowRunning ? .black : .white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(isSlideshowRunning ? Color.white : Color.white.opacity(0.2))
-                        .clipShape(Capsule())
+                        Image(systemName: isSlideshowRunning ? "pause.fill" : "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(isSlideshowRunning ? .black : .white)
+                            .frame(width: 38, height: 34)
+                            .background(isSlideshowRunning ? Color.white : Color.white.opacity(0.2))
+                            .clipShape(Capsule())
                     }
                     .disabled(items.count <= 1)
 

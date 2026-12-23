@@ -12,6 +12,7 @@ struct VideoEditorView: View {
     @State private var isFullscreenPreview: Bool = false
     @State private var showingRenameAlert: Bool = false
     @State private var renameText: String = ""
+    @State private var audioFileToSave: URL? = nil
 
     // Trạng thái Zoom 2 ngón tay & Kéo vị trí trực tiếp trên khung Preview
     @State private var previewPanSnapshot: VideoProject? = nil
@@ -144,6 +145,14 @@ struct VideoEditorView: View {
         }
         .sheet(item: $activeSheet) { sheet in
             sheetContent(for: sheet)
+        }
+        .sheet(isPresented: Binding(
+            get: { audioFileToSave != nil },
+            set: { if !$0 { audioFileToSave = nil } }
+        )) {
+            if let audioURL = audioFileToSave {
+                ShareSheet(items: [audioURL])
+            }
         }
     }
 
@@ -475,6 +484,12 @@ struct VideoEditorView: View {
                         vm.pause()
                         vm.duplicateAudioClip(id: audioID)
                     }
+                    toolButton(title: "Save nhạc", icon: "square.and.arrow.down") {
+                        vm.pause()
+                        if let audio = vm.project.audioClips.first(where: { $0.id == audioID }) {
+                            audioFileToSave = VideoProjectStore.resolveURL(for: audio.relativePath)
+                        }
+                    }
                     toolButton(title: "Chỉnh nhạc", icon: "slider.horizontal.3") {
                         vm.pause()
                         activeSheet = .audioEdit(audioID)
@@ -678,7 +693,10 @@ struct VideoEditorView: View {
     private func sheetContent(for sheet: EditorSheet) -> some View {
         switch sheet {
         case .addMedia:
-            AlbumMediaMultiPickerSheet(title: "Thêm Ảnh & Video vào Timeline") { items in
+            AlbumMediaMultiPickerSheet(
+                title: "Thêm Ảnh & Video vào Timeline",
+                initialAlbumFilter: vm.project.defaultAlbumName
+            ) { items in
                 vm.addMediaItems(items)
             }
             .environmentObject(dataManager)

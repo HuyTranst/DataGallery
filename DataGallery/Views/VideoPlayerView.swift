@@ -265,34 +265,16 @@ struct VideoPlayerView: View {
 
                     Spacer()
 
-                    // Nút Play/Pause ở giữa
-                    Button {
-                        togglePlayPause()
-                    } label: {
-                        Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: 62))
-                            .foregroundColor(.white.opacity(0.92))
-                            .shadow(color: .black.opacity(0.45), radius: 8)
-                    }
-
-                    // Nút Extract (Lưu Picture) hiện ngay dưới nút Play/Pause tròn khi video đang dừng
-                    if !isPlaying {
+                    // Chỉ hiện nút Pause tròn ở giữa khi đang phát; khi tạm dừng sẽ ẩn đi để không che hình
+                    if isPlaying {
                         Button {
-                            captureAndSaveCurrentFrame()
+                            togglePlayPause()
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "camera.fill")
-                                Text("Extract (Lưu Picture)")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Color.yellow)
-                            .clipShape(Capsule())
-                            .shadow(color: .black.opacity(0.45), radius: 6)
+                            Image(systemName: "pause.circle.fill")
+                                .font(.system(size: 62))
+                                .foregroundColor(.white.opacity(0.92))
+                                .shadow(color: .black.opacity(0.45), radius: 8)
                         }
-                        .padding(.top, 12)
                     }
 
                     Spacer()
@@ -321,6 +303,28 @@ struct VideoPlayerView: View {
                     videoControlBar
                         .padding(.horizontal, 16)
                         .padding(.bottom, 28)
+                }
+            }
+            // Nút Extract (Lưu Picture) gọn chỉ còn icon tải xuống ở góc trên phải, ngay dưới dấu ... khi video đang dừng
+            if showControls && !isPlaying {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            captureAndSaveCurrentFrame()
+                        } label: {
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.headline.weight(.semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Circle())
+                                .shadow(color: .black.opacity(0.4), radius: 4)
+                        }
+                        .padding(.trailing, 16)
+                        .padding(.top, 60)
+                    }
+                    Spacer()
                 }
             }
         }

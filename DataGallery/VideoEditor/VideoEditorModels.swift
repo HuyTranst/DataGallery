@@ -112,6 +112,7 @@ enum TransitionType: String, Codable, CaseIterable, Identifiable {
     case push = "push"
     case pull = "pull"
     // Nâng cao
+    case seamlessFlow = "seamless_flow"
     case smoothZoom = "smooth_zoom"
     case motionBlur = "motion_blur"
     case radialBlur = "radial_blur"
@@ -125,12 +126,13 @@ enum TransitionType: String, Codable, CaseIterable, Identifiable {
         case .fade, .crossfade, .dissolve, .blackFade, .whiteFade: return .basic
         case .blur, .dreamy, .softBlur, .glow, .lightLeak, .bokeh: return .dreamy
         case .zoomIn, .zoomOut, .slideLeft, .slideRight, .slideUp, .slideDown, .wipe, .spin, .flash, .push, .pull: return .cinematic
-        case .smoothZoom, .motionBlur, .radialBlur, .distortion, .filmBurn: return .advanced
+        case .seamlessFlow, .smoothZoom, .motionBlur, .radialBlur, .distortion, .filmBurn: return .advanced
         }
     }
 
     var displayName: String {
         switch self {
+        case .seamlessFlow: return "Liền cảnh (Morph)"
         case .fade: return "Fade"
         case .crossfade: return "Crossfade"
         case .dissolve: return "Dissolve"
@@ -699,6 +701,7 @@ struct VideoProject: Identifiable, Codable, Equatable {
     var updatedAt: Date = Date()
     var aspectRatio: VideoAspectRatio = .portrait9x16
     var muteAllOriginalAudio: Bool = false
+    var defaultAlbumName: String? = nil
 
     var videoClips: [VideoTimelineClip] = []
     var audioClips: [AudioTimelineClip] = []

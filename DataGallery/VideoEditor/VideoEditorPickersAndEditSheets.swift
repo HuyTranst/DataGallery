@@ -9,10 +9,12 @@ struct AlbumMediaMultiPickerSheet: View {
 
     var title: String = "Chọn Ảnh & Video"
     var singleSelect: Bool = false
+    var initialAlbumFilter: String? = nil
     var onConfirm: ([MediaItem]) -> Void
 
     @State private var selectedAlbumFilter: String = "__ALL__"
     @State private var selectedItems: [MediaItem] = []
+    @State private var previewMediaItem: MediaItem? = nil
     @State private var showingDevicePicker: Bool = false
     @State private var isImportingDevice: Bool = false
 
@@ -91,6 +93,20 @@ struct AlbumMediaMultiPickerSheet: View {
                                             .padding(6)
                                     }
                                 }
+                                .overlay(alignment: .bottomLeading) {
+                                    if item.type == .video {
+                                        Button {
+                                            previewMediaItem = item
+                                        } label: {
+                                            Image(systemName: "play.circle.fill")
+                                                .font(.title3)
+                                                .foregroundColor(.white)
+                                                .background(Color.black.opacity(0.45).clipShape(Circle()))
+                                                .padding(6)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     toggleSelection(item)
@@ -152,7 +168,8 @@ struct AlbumMediaMultiPickerSheet: View {
                     isImportingDevice = true
                     Task {
                         let beforeSet = Set(dataManager.allItems.map(\.url))
-                        _ = await dataManager.importFromPickerResults(results, into: nil)
+                        let targetAlbum = dataManager.albums.first(where: { $0.name == selectedAlbumFilter })
+                        _ = await dataManager.importFromPickerResults(results, into: targetAlbum)
                         let newlyAdded = dataManager.allItems.filter { !beforeSet.contains($0.url) }
                         if singleSelect, let first = newlyAdded.first {
                             selectedItems = [first]
@@ -161,6 +178,15 @@ struct AlbumMediaMultiPickerSheet: View {
                         }
                         isImportingDevice = false
                     }
+                }
+            }
+            .fullScreenCover(item: $previewMediaItem) { item in
+                MediaViewerView(items: [item], initialIndex: 0)
+                    .environmentObject(dataManager)
+            }
+            .onAppear {
+                if let initFilter = initialAlbumFilter, !initFilter.isEmpty {
+                    selectedAlbumFilter = initFilter
                 }
             }
         }

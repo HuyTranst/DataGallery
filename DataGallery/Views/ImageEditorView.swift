@@ -192,6 +192,7 @@ struct ImageEditorView: View {
     @State private var showingSaveOptions: Bool = false
     @State private var showingCropSheet: Bool = false
     @State private var showingLegStretchSheet: Bool = false
+    @State private var showingOutpaintSheet: Bool = false
     @State private var errorMessage: String?
 
     // Chế độ chạm xóa mụn, nốt ruồi, vết dơ
@@ -320,6 +321,15 @@ struct ImageEditorView: View {
                             ) {
                                 isSpotHealMode = false
                                 showingLegStretchSheet = true
+                            }
+
+                            presetButton(
+                                title: "Bung rộng ảnh",
+                                icon: "arrow.up.and.down.square",
+                                active: false
+                            ) {
+                                isSpotHealMode = false
+                                showingOutpaintSheet = true
                             }
 
                             presetButton(
@@ -464,6 +474,16 @@ struct ImageEditorView: View {
                         initialConfig: settings.legStretch
                     ) { newConfig in
                         settings.legStretch = newConfig
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $showingOutpaintSheet) {
+                if let img = previewImage ?? originalImage {
+                    ImageOutpaintView(sourceImage: img) { expandedImage in
+                        originalImage = expandedImage
+                        previewBaseImage = expandedImage
+                        previewImage = expandedImage
+                        settings = ImageEditSettings()
                     }
                 }
             }

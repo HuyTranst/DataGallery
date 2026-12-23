@@ -114,6 +114,12 @@ struct GalleryGridView: View {
             if isSelecting {
                 selectionBottomBar
             }
+
+            // Biểu tượng nổi TikTok / Facebook / Instagram khi vào 1 Album có lưu thông tin
+            if let currentAlbum = album {
+                FloatingSocialButton(albumName: currentAlbum.name)
+                    .environmentObject(dataManager)
+            }
         }
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(album != nil ? .inline : .automatic)
@@ -260,8 +266,11 @@ struct GalleryGridView: View {
             }
         }
         .fullScreenCover(isPresented: $showingVideoEditorHub) {
-            VideoEditorHubView(preselectedItems: videoEditorPreselectedItems)
-                .environmentObject(dataManager)
+            VideoEditorHubView(
+                preselectedItems: videoEditorPreselectedItems,
+                defaultAlbumName: album?.name
+            )
+            .environmentObject(dataManager)
         }
         .confirmationDialog(
             "Xóa \(selectedURLs.count) mục đã chọn?",

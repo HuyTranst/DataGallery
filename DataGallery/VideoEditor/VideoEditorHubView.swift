@@ -8,6 +8,10 @@ struct VideoEditorHubView: View {
 
     /// Nếu mở trực tiếp từ một nhóm ảnh/video đã chọn sẵn trong Album
     var preselectedItems: [MediaItem] = []
+    /// Nếu mở từ bên trong 1 Album cụ thể -> mặc định lọc media và lưu video xuất ra vào đúng Album này
+    var defaultAlbumName: String? = nil
+    /// Nếu nhúng trực tiếp vào TabView dưới cùng thì không cần nút Đóng
+    var isEmbeddedTab: Bool = false
 
     @State private var showingNewProjectPicker: Bool = false
     @State private var activeProject: VideoProject? = nil
@@ -139,7 +143,9 @@ struct VideoEditorHubView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Đóng") { dismiss() }
+                    if !isEmbeddedTab {
+                        Button("Đóng") { dismiss() }
+                    }
                 }
             }
             .overlay {
@@ -158,7 +164,10 @@ struct VideoEditorHubView: View {
                 }
             }
             .sheet(isPresented: $showingNewProjectPicker) {
-                AlbumMediaMultiPickerSheet(title: "Chọn ảnh & video cho dự án mới") { items in
+                AlbumMediaMultiPickerSheet(
+                    title: defaultAlbumName != nil ? "Chọn từ Album \"\(defaultAlbumName!)\"" : "Chọn ảnh & video cho dự án mới",
+                    initialAlbumFilter: defaultAlbumName
+                ) { items in
                     createAndOpenProject(from: items)
                 }
                 .environmentObject(dataManager)
@@ -206,6 +215,7 @@ struct VideoEditorHubView: View {
             let df = DateFormatter()
             df.dateFormat = "dd/MM HH:mm"
             var newProj = VideoProject(name: "Dự án \(df.string(from: Date()))")
+            newProj.defaultAlbumName = defaultAlbumName
             newProj.videoClips = clips
             projectStore.saveProject(newProj)
             isCreatingProject = false

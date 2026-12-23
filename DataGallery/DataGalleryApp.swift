@@ -51,8 +51,10 @@ struct DataGalleryApp: App {
     @StateObject private var dataManager = DataManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    @AppStorage("autoLockTimeoutSeconds") private var autoLockTimeoutSeconds: Int = 0
     @State private var hasUnlockedOnce: Bool = false
     @State private var isUnlocked: Bool = false
+    @State private var lastBackgroundDate: Date? = nil
 
     var body: some Scene {
         WindowGroup {
@@ -78,13 +80,23 @@ struct DataGalleryApp: App {
                         LockWindowManager.shared.hideLockScreen()
                     }
                 case .background:
-                    // Sụp app xuống nền -> khóa hẳn bằng mặt nạ Máy tính
-                    isUnlocked = false
+                    lastBackgroundDate = Date()
+                    if autoLockTimeoutSeconds <= 0 {
+                        // Khóa ngay lập tức khi chuyển ứng dụng
+                        isUnlocked = false
+                    }
                     LockWindowManager.shared.showLockScreen {
                         isUnlocked = true
                         LockWindowManager.shared.hideLockScreen()
                     }
                 case .active:
+                    if isUnlocked, autoLockTimeoutSeconds > 0, let bgDate = lastBackgroundDate {
+                        if Date().timeIntervalSince(bgDate) >= Double(autoLockTimeoutSeconds) {
+                            isUnlocked = false
+                        }
+                    }
+                    lastBackgroundDate = nil
+
                     if isUnlocked {
                         LockWindowManager.shared.hideLockScreen()
                     } else {

@@ -12,6 +12,7 @@ struct AlbumInfoSheet: View {
     @State private var isEditing: Bool = false
     @State private var tiktokDraft: String = ""
     @State private var facebookDraft: String = ""
+    @State private var instagramDraft: String = ""
 
     private var tiktokURL: URL? {
         buildSocialURL(raw: info.tiktok, defaultPrefix: "https://www.tiktok.com/@")
@@ -19,6 +20,10 @@ struct AlbumInfoSheet: View {
 
     private var facebookURL: URL? {
         buildSocialURL(raw: info.facebook, defaultPrefix: "https://www.facebook.com/")
+    }
+
+    private var instagramURL: URL? {
+        buildSocialURL(raw: info.instagram, defaultPrefix: "https://www.instagram.com/")
     }
 
     var body: some View {
@@ -81,6 +86,29 @@ struct AlbumInfoSheet: View {
                         }
                         .disabled(facebookURL == nil)
                         .opacity(facebookURL == nil ? 0.45 : 1.0)
+
+                        // Dòng 4: Instagram
+                        Button {
+                            if let url = instagramURL {
+                                openURL(url)
+                            }
+                        } label: {
+                            HStack {
+                                Label("Instagram", systemImage: "camera.circle")
+                                    .foregroundColor(instagramURL != nil ? .primary : .secondary)
+                                Spacer()
+                                Text(info.instagram.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Chưa có thông tin" : info.instagram)
+                                    .foregroundColor(instagramURL != nil ? .pink : .secondary)
+                                    .lineLimit(1)
+                                if instagramURL != nil {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.caption)
+                                        .foregroundColor(.pink)
+                                }
+                            }
+                        }
+                        .disabled(instagramURL == nil)
+                        .opacity(instagramURL == nil ? 0.45 : 1.0)
                     } header: {
                         Text("Thông tin chi tiết")
                     }
@@ -89,6 +117,7 @@ struct AlbumInfoSheet: View {
                         Button {
                             tiktokDraft = info.tiktok
                             facebookDraft = info.facebook
+                            instagramDraft = info.instagram
                             isEditing = true
                         } label: {
                             HStack {
@@ -126,6 +155,15 @@ struct AlbumInfoSheet: View {
                                 .autocapitalization(.none)
                                 .autocorrectionDisabled()
                         }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Instagram (ID hoặc đường dẫn)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            TextField("VD: username hoặc https://instagram.com/...", text: $instagramDraft)
+                                .autocapitalization(.none)
+                                .autocorrectionDisabled()
+                        }
                     } header: {
                         Text("Chỉnh sửa thông tin")
                     }
@@ -134,7 +172,8 @@ struct AlbumInfoSheet: View {
                         Button {
                             let updated = AlbumProfileInfo(
                                 tiktok: tiktokDraft.trimmingCharacters(in: .whitespacesAndNewlines),
-                                facebook: facebookDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                facebook: facebookDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                                instagram: instagramDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                             )
                             info = updated
                             dataManager.saveAlbumInfo(updated, for: album)

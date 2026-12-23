@@ -16,6 +16,13 @@ struct ContentView: View {
                 }
                 .tag(0)
 
+                VideoEditorHubView(isEmbeddedTab: true)
+                    .environmentObject(dataManager)
+                    .tabItem {
+                        Label("Biên tập", systemImage: "film.stack")
+                    }
+                    .tag(1)
+
                 NavigationView {
                     GalleryGridView(album: nil)
                 }
@@ -23,7 +30,7 @@ struct ContentView: View {
                 .tabItem {
                     Label("Thư viện", systemImage: "photo.on.rectangle.angled")
                 }
-                .tag(1)
+                .tag(2)
             }
 
             if dataManager.isImporting {

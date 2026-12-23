@@ -246,6 +246,37 @@ final class VideoEffectRenderer {
             motion.angle = 0
             return motion.outputImage?.cropped(to: rect) ?? imgB
 
+        case .seamlessFlow:
+            // Hiệu ứng Liền cảnh (Optical-Flow-inspired Morph GPU): nối mượt khung cuối video 1 sang khung đầu video 2 không có khớp cứng
+            let bell = sin(t * .pi)
+            // 1. Nén nhẹ nhịp quang học (Velocity Zoom Warp) để 2 khung hòa quyện chuyển động
+            let scaleA = 1.0 + 0.14 * ease * intensity
+            let scaleB = 1.14 - 0.14 * ease * intensity
+            let aWarped = scaleCentered(imgA, scale: scaleA, canvasSize: canvasSize)
+            let bWarped = scaleCentered(imgB, scale: scaleB, canvasSize: canvasSize)
+
+            // 2. Motion Blur thuận chiều chuyển động ở giữa điểm nối để triệt tiêu cảm giác cắt cảnh
+            let mbRadius = Float(bell * 16.0 * intensity)
+            let mbA = CIFilter.motionBlur()
+            mbA.inputImage = aWarped.clampedToExtent()
+            mbA.radius = mbRadius
+            mbA.angle = 0.25
+            let aFlow = mbA.outputImage?.cropped(to: rect) ?? aWarped
+
+            let mbB = CIFilter.motionBlur()
+            mbB.inputImage = bWarped.clampedToExtent()
+            mbB.radius = mbRadius
+            mbB.angle = 0.25
+            let bFlow = mbB.outputImage?.cropped(to: rect) ?? bWarped
+
+            // 3. Hòa trộn mịn theo đường cong S-curve + cầu nối sáng nhẹ (Subtle Bloom Bridge)
+            let blended = mix(aFlow, bFlow, t: ease, rect: rect)
+            let bloom = CIFilter.bloom()
+            bloom.inputImage = blended.clampedToExtent()
+            bloom.intensity = Float(bell * 0.35 * intensity)
+            bloom.radius = 12.0
+            return bloom.outputImage?.cropped(to: rect) ?? blended
+
         case .distortion:
             let twirl = CIFilter.twirlDistortion()
             twirl.inputImage = mix(imgA, imgB, t: ease, rect: rect)

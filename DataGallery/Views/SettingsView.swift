@@ -21,6 +21,7 @@ struct SettingsView: View {
     @AppStorage("openAIAPIKey") private var openAIAPIKey: String = ""
     @AppStorage("geminiAPIKey") private var geminiAPIKey: String = ""
     @AppStorage("customPasscodeResult") private var customPasscodeResult: String = ""
+    @AppStorage("autoLockTimeoutSeconds") private var autoLockTimeoutSeconds: Int = 0
 
     @State private var showingAudioPicker = false
     @State private var showingVoiceFilePicker = false
@@ -430,8 +431,18 @@ struct SettingsView: View {
                     Text("Nhấn nút Lưu sau khi dán API Key. Gemini Key dùng cho nút Gemini AI khi chỉnh ảnh; OpenAI Key dùng cho giọng nói AI Nova/Shimmer.")
                 }
 
-                // 7. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính
+                // 7. Bảo vệ ứng dụng bằng mã kết quả trên Máy tính & Tự khóa sau thời gian
                 Section {
+                    Picker("Tự khóa sau thời gian", selection: $autoLockTimeoutSeconds) {
+                        Text("Khóa ngay khi chuyển ứng dụng").tag(0)
+                        Text("Sau 5 giây").tag(5)
+                        Text("Sau 10 giây").tag(10)
+                        Text("Sau 30 giây").tag(30)
+                        Text("Sau 1 phút").tag(60)
+                        Text("Sau 3 phút").tag(180)
+                        Text("Sau 5 phút").tag(300)
+                    }
+
                     HStack {
                         Text("Mã bảo vệ")
                         Spacer()
