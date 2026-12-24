@@ -1036,16 +1036,72 @@ final class WiFiTransferServer: ObservableObject {
         })
     }
 
-    // MARK: - Quản lý File trong thư mục Tệp (Documents) của iOS
+    // MARK: - Quản lý File trong thư mục Tệp (Files) của iOS (hỗ trợ chọn thư mục iOS Files bất kỳ qua Security-Scoped Bookmark)
+
+    private static let iosFilesFolderBookmarkKey = "wifiIOSFilesFolderBookmarkData"
+
+    /// Tên thư mục iOS Files đang được gắn cho mục Quản lý File trên Web
+    static var selectedIOSFilesFolderDisplayName: String {
+        if let url = resolveBookmarkedIOSFolderURL() {
+            return url.lastPathComponent
+        }
+        return "Mặc định (Thư mục Tệp App & data/ipa)"
+    }
+
+    static var hasCustomIOSFilesFolder: Bool {
+        UserDefaults.standard.data(forKey: iosFilesFolderBookmarkKey) != nil
+    }
+
+    /// Lưu quyền truy cập bền vững (Security-Scoped Bookmark) cho thư mục người dùng chọn từ ứng dụng Tệp (Files) iOS
+    @discardableResult
+    static func saveCustomIOSFilesFolder(url: URL) -> Bool {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        if let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(bookmark, forKey: iosFilesFolderBookmarkKey)
+            return true
+        }
+        return false
+    }
+
+    static func clearCustomIOSFilesFolder() {
+        UserDefaults.standard.removeObject(forKey: iosFilesFolderBookmarkKey)
+    }
+
+    private static func resolveBookmarkedIOSFolderURL() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: iosFilesFolderBookmarkKey) else { return nil }
+        var isStale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+            return nil
+        }
+        if isStale {
+            _ = saveCustomIOSFilesFolder(url: url)
+        }
+        return url
+    }
 
     private var documentsRootURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
-    private func resolveSafeDocumentsURL(relativePath: String) -> URL? {
+    /// Thực thi tác vụ đọc/xóa an toàn trên thư mục iOS Files đang hoạt động (tự động start/stop Security-Scoped Resource)
+    private func withActiveIOSFilesRoot<T>(_ body: (URL, Bool) -> T) -> T {
+        if let customURL = Self.resolveBookmarkedIOSFolderURL() {
+            let accessed = customURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { customURL.stopAccessingSecurityScopedResource() }
+            }
+            return body(customURL.standardizedFileURL, true)
+        }
+        return body(documentsRootURL.standardizedFileURL, false)
+    }
+
+    private func resolveSafeDocumentsURL(relativePath: String, in root: URL) -> URL? {
         let cleaned = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !cleaned.isEmpty, !cleaned.contains("..") else { return nil }
-        let baseStd = documentsRootURL.standardizedFileURL
+        let baseStd = root.standardizedFileURL
         let candidate = baseStd.appendingPathComponent(cleaned).standardizedFileURL
         guard candidate.path.hasPrefix(baseStd.path) else { return nil }
         guard FileManager.default.fileExists(atPath: candidate.path) else { return nil }
@@ -1065,49 +1121,57 @@ final class WiFiTransferServer: ObservableObject {
     }
 
     private func handleScanIOSFiles(connection: NWConnection) {
-        let root = documentsRootURL.standardizedFileURL
         let dataRootPath = dataDirectoryURL.standardizedFileURL.path
         let ipaDirPath = dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true).standardizedFileURL.path
         let fm = FileManager.default
-        var results: [(rel: String, name: String, ext: String, category: String, size: Int64, date: Date)] = []
 
-        if let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) {
-            for case let fileURL as URL in enumerator {
-                let stdPath = fileURL.standardizedFileURL.path
-                let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey])
+        let (folderName, results): (String, [(rel: String, name: String, ext: String, category: String, size: Int64, date: Date)]) = withActiveIOSFilesRoot { root, isCustom in
+            var collected: [(rel: String, name: String, ext: String, category: String, size: Int64, date: Date)] = []
 
-                // Bỏ qua toàn bộ thư mục Album/nhạc/giọng nói bên trong `Documents/data/`, CHỈ giữ lại `Documents/data/ipa` và các tệp ngoài `data/` trong thư mục Tệp iOS
-                if vals?.isDirectory == true {
-                    if stdPath.hasPrefix(dataRootPath + "/") && stdPath != ipaDirPath && !stdPath.hasPrefix(ipaDirPath + "/") {
-                        enumerator.skipDescendants()
+            if let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) {
+                for case let fileURL as URL in enumerator {
+                    let stdPath = fileURL.standardizedFileURL.path
+                    let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey])
+
+                    // Nếu dùng thư mục mặc định của App: chỉ bỏ qua Album bí mật trong `data/` (giữ nguyên `data/ipa` và mọi tệp ngoài `data/`).
+                    // Nếu người dùng đã chọn thư mục Tệp iOS riêng (VD: Tải về / Trên iPhone): quét TẤT CẢ mọi tệp bên trong!
+                    if !isCustom {
+                        if vals?.isDirectory == true {
+                            if stdPath.hasPrefix(dataRootPath + "/") && stdPath != ipaDirPath && !stdPath.hasPrefix(ipaDirPath + "/") {
+                                enumerator.skipDescendants()
+                            }
+                            continue
+                        }
+                        if stdPath.hasPrefix(dataRootPath + "/") && !stdPath.hasPrefix(ipaDirPath + "/") {
+                            continue
+                        }
+                    } else if vals?.isDirectory == true {
+                        continue
                     }
-                    continue
+
+                    guard vals?.isRegularFile == true else { continue }
+                    let name = fileURL.lastPathComponent
+                    if name.hasPrefix(".") { continue }
+
+                    let rel = stdPath.hasPrefix(root.path)
+                        ? String(stdPath.dropFirst(root.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        : name
+                    let ext = fileURL.pathExtension.lowercased()
+                    let category = classifyFileCategory(ext: ext)
+                    let size = Int64(vals?.fileSize ?? 0)
+                    let date = vals?.contentModificationDate ?? vals?.creationDate ?? Date.distantPast
+                    collected.append((rel, name, ext, category, size, date))
                 }
-
-                guard vals?.isRegularFile == true else { continue }
-                if stdPath.hasPrefix(dataRootPath + "/") && !stdPath.hasPrefix(ipaDirPath + "/") {
-                    continue
-                }
-
-                let name = fileURL.lastPathComponent
-                if name.hasPrefix(".") { continue }
-
-                let rel = stdPath.hasPrefix(root.path)
-                    ? String(stdPath.dropFirst(root.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                    : name
-                let ext = fileURL.pathExtension.lowercased()
-                let category = classifyFileCategory(ext: ext)
-                let size = Int64(vals?.fileSize ?? 0)
-                let date = vals?.contentModificationDate ?? vals?.creationDate ?? Date.distantPast
-                results.append((rel, name, ext, category, size, date))
             }
+            collected.sort { $0.date > $1.date }
+            let label = isCustom ? root.lastPathComponent : "Thư mục Tệp App & data/ipa"
+            return (label, collected)
         }
 
-        results.sort { $0.date > $1.date }
         let iso = ISO8601DateFormatter()
         let jsonList: [[String: Any]] = results.map { item in
             [
@@ -1119,38 +1183,38 @@ final class WiFiTransferServer: ObservableObject {
                 "date": iso.string(from: item.date)
             ]
         }
-        let body = (try? JSONSerialization.data(withJSONObject: ["files": jsonList])) ?? Data("{\"files\":[]}".utf8)
+        let body = (try? JSONSerialization.data(withJSONObject: ["folder": folderName, "files": jsonList])) ?? Data("{\"files\":[]}".utf8)
         sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: body)
     }
 
     private func handleServeIOSFileThumb(relativePath: String, connection: NWConnection) {
-        guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath) else {
-            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
-            return
-        }
-        let ext = fileURL.pathExtension.lowercased()
-        var jpegData: Data?
-
-        if imageExtensions.contains(ext) {
-            if let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
-                let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 280
-                ]
-                if let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                    jpegData = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
+        let jpegData: Data? = withActiveIOSFilesRoot { root, _ in
+            guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath, in: root) else {
+                return nil
+            }
+            let ext = fileURL.pathExtension.lowercased()
+            if imageExtensions.contains(ext) {
+                if let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+                    let options: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 280
+                    ]
+                    if let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                        return UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
+                    }
+                }
+            } else if videoExtensions.contains(ext) {
+                let asset = AVURLAsset(url: fileURL)
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 280, height: 280)
+                let time = CMTime(seconds: 0.1, preferredTimescale: 600)
+                if let cgImg = try? generator.copyCGImage(at: time, actualTime: nil) {
+                    return UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
                 }
             }
-        } else if videoExtensions.contains(ext) {
-            let asset = AVURLAsset(url: fileURL)
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 280, height: 280)
-            let time = CMTime(seconds: 0.1, preferredTimescale: 600)
-            if let cgImg = try? generator.copyCGImage(at: time, actualTime: nil) {
-                jpegData = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
-            }
+            return nil
         }
 
         if let jpegData {
@@ -1167,36 +1231,39 @@ final class WiFiTransferServer: ObservableObject {
     }
 
     private func handleServeIOSFile(relativePath: String, asAttachment: Bool, connection: NWConnection) {
-        guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath) else {
+        let result: (data: Data, mime: String, filename: String)? = withActiveIOSFilesRoot { root, _ in
+            guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath, in: root),
+                  let data = try? Data(contentsOf: fileURL) else {
+                return nil
+            }
+            let ext = fileURL.pathExtension.lowercased()
+            let mime: String
+            switch ext {
+            case "jpg", "jpeg": mime = "image/jpeg"
+            case "png": mime = "image/png"
+            case "gif": mime = "image/gif"
+            case "webp": mime = "image/webp"
+            case "mp4", "m4v": mime = "video/mp4"
+            case "mov": mime = "video/quicktime"
+            case "pdf": mime = "application/pdf"
+            case "txt", "md", "log", "json": mime = "text/plain; charset=utf-8"
+            default: mime = "application/octet-stream"
+            }
+            return (data, mime, fileURL.lastPathComponent)
+        }
+
+        guard let result else {
             sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
             return
         }
-        let ext = fileURL.pathExtension.lowercased()
-        let mime: String
-        switch ext {
-        case "jpg", "jpeg": mime = "image/jpeg"
-        case "png": mime = "image/png"
-        case "gif": mime = "image/gif"
-        case "webp": mime = "image/webp"
-        case "mp4", "m4v": mime = "video/mp4"
-        case "mov": mime = "video/quicktime"
-        case "pdf": mime = "application/pdf"
-        case "txt", "md", "log", "json": mime = "text/plain; charset=utf-8"
-        default: mime = "application/octet-stream"
-        }
-
-        guard let data = try? Data(contentsOf: fileURL) else {
-            sendResponse(connection: connection, status: "500 Internal Server Error", contentType: "text/plain", body: Data("Read Error".utf8))
-            return
-        }
-        let disp = asAttachment ? "attachment; filename=\"\(fileURL.lastPathComponent)\"" : "inline"
+        let disp = asAttachment ? "attachment; filename=\"\(result.filename)\"" : "inline"
         var headerStr = "HTTP/1.1 200 OK\r\n"
-        headerStr += "Content-Type: \(mime)\r\n"
+        headerStr += "Content-Type: \(result.mime)\r\n"
         headerStr += "Content-Disposition: \(disp)\r\n"
-        headerStr += "Content-Length: \(data.count)\r\n"
+        headerStr += "Content-Length: \(result.data.count)\r\n"
         headerStr += "Connection: close\r\n\r\n"
         var packet = Data(headerStr.utf8)
-        packet.append(data)
+        packet.append(result.data)
         connection.send(content: packet, completion: .contentProcessed { _ in
             connection.cancel()
         })
@@ -1206,14 +1273,17 @@ final class WiFiTransferServer: ObservableObject {
         let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
         let paths = (obj?["paths"] as? [String]) ?? []
         let fm = FileManager.default
-        var deleted = 0
 
-        for rel in paths {
-            if let fileURL = resolveSafeDocumentsURL(relativePath: rel) {
-                if (try? fm.removeItem(at: fileURL)) != nil {
-                    deleted += 1
+        let deleted: Int = withActiveIOSFilesRoot { root, _ in
+            var count = 0
+            for rel in paths {
+                if let fileURL = resolveSafeDocumentsURL(relativePath: rel, in: root) {
+                    if (try? fm.removeItem(at: fileURL)) != nil {
+                        count += 1
+                    }
                 }
             }
+            return count
         }
 
         Task { @MainActor in
@@ -1227,19 +1297,32 @@ final class WiFiTransferServer: ObservableObject {
     private func handleSaveIOSFilesToPhotos(bodyData: Data, connection: NWConnection) {
         let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
         let paths = (obj?["paths"] as? [String]) ?? []
+        let fm = FileManager.default
 
-        var mediaEntries: [(url: URL, isVideo: Bool)] = []
-        for rel in paths {
-            guard let fileURL = resolveSafeDocumentsURL(relativePath: rel) else { continue }
-            let ext = fileURL.pathExtension.lowercased()
-            if imageExtensions.contains(ext) {
-                mediaEntries.append((fileURL, false))
-            } else if videoExtensions.contains(ext) {
-                mediaEntries.append((fileURL, true))
+        // Sao chép tạm sang temp directory trước khi đóng security-scoped access để PHPhotoLibrary đọc chắc chắn 100%
+        let tempEntries: [(url: URL, isVideo: Bool)] = withActiveIOSFilesRoot { root, _ in
+            var list: [(URL, Bool)] = []
+            for rel in paths {
+                guard let fileURL = resolveSafeDocumentsURL(relativePath: rel, in: root) else { continue }
+                let ext = fileURL.pathExtension.lowercased()
+                let isVid: Bool
+                if imageExtensions.contains(ext) {
+                    isVid = false
+                } else if videoExtensions.contains(ext) {
+                    isVid = true
+                } else {
+                    continue
+                }
+                let tmpURL = fm.temporaryDirectory.appendingPathComponent("ios_to_photos_\(UUID().uuidString).\(ext)")
+                try? fm.removeItem(at: tmpURL)
+                if (try? fm.copyItem(at: fileURL, to: tmpURL)) != nil {
+                    list.append((tmpURL, isVid))
+                }
             }
+            return list
         }
 
-        guard !mediaEntries.isEmpty else {
+        guard !tempEntries.isEmpty else {
             let json = (try? JSONSerialization.data(withJSONObject: ["ok": false, "saved": 0, "message": "Không có file ảnh/video hợp lệ nào được chọn."])) ?? Data("{\"ok\":false}".utf8)
             sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
             return
@@ -1247,13 +1330,14 @@ final class WiFiTransferServer: ObservableObject {
 
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
+                for e in tempEntries { try? fm.removeItem(at: e.url) }
                 let json = (try? JSONSerialization.data(withJSONObject: ["ok": false, "saved": 0, "message": "Chưa được cấp quyền lưu vào Bộ sưu tập iOS."])) ?? Data("{\"ok\":false}".utf8)
                 self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
                 return
             }
 
             PHPhotoLibrary.shared().performChanges({
-                for entry in mediaEntries {
+                for entry in tempEntries {
                     if entry.isVideo {
                         PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: entry.url)
                     } else {
@@ -1261,7 +1345,8 @@ final class WiFiTransferServer: ObservableObject {
                     }
                 }
             }) { success, error in
-                let savedCount = success ? mediaEntries.count : 0
+                for e in tempEntries { try? fm.removeItem(at: e.url) }
+                let savedCount = success ? tempEntries.count : 0
                 if success {
                     Task { @MainActor in
                         self.receivedLog.insert("✓ Đã chuyển \(savedCount) ảnh/video từ Files vào Bộ sưu tập iOS", at: 0)
@@ -1462,6 +1547,7 @@ final class WiFiTransferServer: ObservableObject {
                 <button class="secondary" id="flt_doc" onclick="setIOSFilter('doc')">Doc File (0)</button>
                 <button class="secondary" id="flt_text" onclick="setIOSFilter('text')">Text File (0)</button>
                 <button class="secondary" id="flt_ipa" onclick="setIOSFilter('ipa')">IPA File (0)</button>
+                <button class="secondary" id="flt_other" onclick="setIOSFilter('other')">Khác (0)</button>
               </div>
 
               <div class="toolbar" style="margin-bottom:12px;">
@@ -1824,19 +1910,21 @@ final class WiFiTransferServer: ObservableObject {
                 const res = await fetch('/ios-files');
                 const data = await res.json();
                 iosAllFiles = data.files || [];
+                const folderName = data.folder || 'Thư mục Tệp iOS';
                 iosSelectedPaths.clear();
                 updateIOSFilterCounts();
                 renderIOSFiles();
-                st.textContent = `Đã quét xong: ${iosAllFiles.length} tệp trong thư mục Files của iOS.`;
+                st.textContent = `Thư mục: [${folderName}] — Đã quét ${iosAllFiles.length} tệp (mọi định dạng).`;
               } catch (e) {
                 st.textContent = '✗ Lỗi khi quét thư mục Tệp trên iOS.';
               }
             }
 
             function updateIOSFilterCounts() {
-              const counts = { all: iosAllFiles.length, picture: 0, video: 0, doc: 0, text: 0, ipa: 0 };
+              const counts = { all: iosAllFiles.length, picture: 0, video: 0, doc: 0, text: 0, ipa: 0, other: 0 };
               for (const f of iosAllFiles) {
                 if (counts[f.category] !== undefined) counts[f.category]++;
+                else counts.other++;
               }
               const labels = {
                 all: `All File (${counts.all})`,
@@ -1844,7 +1932,8 @@ final class WiFiTransferServer: ObservableObject {
                 video: `Video (${counts.video})`,
                 doc: `Doc File (${counts.doc})`,
                 text: `Text File (${counts.text})`,
-                ipa: `IPA File (${counts.ipa})`
+                ipa: `IPA File (${counts.ipa})`,
+                other: `Khác (${counts.other})`
               };
               for (const key of Object.keys(labels)) {
                 const btn = document.getElementById('flt_' + key);

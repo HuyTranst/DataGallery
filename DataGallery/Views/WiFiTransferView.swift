@@ -1,4 +1,33 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// Bộ chọn thư mục từ ứng dụng Tệp (Files) trên iOS để quản lý toàn bộ file qua AirWiFi Web
+private struct IOSFolderPicker: UIViewControllerRepresentable {
+    var onPickFolder: (URL) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPickFolder: onPickFolder)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPickFolder: (URL) -> Void
+        init(onPickFolder: @escaping (URL) -> Void) { self.onPickFolder = onPickFolder }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let first = urls.first {
+                onPickFolder(first)
+            }
+        }
+    }
+}
 
 /// Màn hình bật/tắt Wi-Fi Server (giống AirDroid) để nhận ảnh, video và file .ipa cài đặt qua TrollStore
 struct WiFiTransferView: View {
@@ -8,6 +37,9 @@ struct WiFiTransferView: View {
 
     @StateObject private var server = WiFiTransferServer()
     @State private var shareIPAURL: URL?
+    @State private var showingFolderPicker: Bool = false
+    @State private var selectedFolderLabel: String = WiFiTransferServer.selectedIOSFilesFolderDisplayName
+    @State private var hasCustomFolder: Bool = WiFiTransferServer.hasCustomIOSFilesFolder
 
     // Quản lý chọn nhiều / xóa / clear danh sách .IPA
     @State private var isSelectingIPA: Bool = false
@@ -72,6 +104,41 @@ struct WiFiTransferView: View {
                     Text("Kết nối Wi-Fi Local")
                 } footer: {
                     Text("Giữ màn hình này mở trong lúc chuyển ảnh/video hoặc .ipa từ máy tính.")
+                }
+
+                // Chọn thư mục iOS Files cho mục "Quản lý File" trên Web
+                Section {
+                    HStack {
+                        Image(systemName: "folder.fill")
+                            .foregroundColor(.blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Thư mục đang quản lý trên Web")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Text(selectedFolderLabel)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+
+                    Button {
+                        showingFolderPicker = true
+                    } label: {
+                        Label("Chọn thư mục từ ứng dụng Tệp (Files)...", systemImage: "folder.badge.plus")
+                    }
+
+                    if hasCustomFolder {
+                        Button(role: .destructive) {
+                            WiFiTransferServer.clearCustomIOSFilesFolder()
+                            selectedFolderLabel = WiFiTransferServer.selectedIOSFilesFolderDisplayName
+                            hasCustomFolder = false
+                        } label: {
+                            Text("Quay về thư mục mặc định (Files App & data/ipa)")
+                        }
+                    }
+                } header: {
+                    Text("Quản lý File iOS trên Web")
+                } footer: {
+                    Text("Chọn bất kỳ thư mục nào trong ứng dụng Tệp (VD: Tải về / Downloads hoặc Trên iPhone) để quét tất cả mọi loại file (ảnh, video, tài liệu, văn bản, ipa...) trực tiếp trên trình duyệt máy tính.")
                 }
 
                 // Danh sách file .IPA đã lưu trong Documents/data/ipa để cài bằng TrollStore
@@ -243,6 +310,14 @@ struct WiFiTransferView: View {
             )) {
                 if let url = shareIPAURL {
                     ShareSheet(items: [url])
+                }
+            }
+            .sheet(isPresented: $showingFolderPicker) {
+                IOSFolderPicker { folderURL in
+                    if WiFiTransferServer.saveCustomIOSFilesFolder(url: folderURL) {
+                        selectedFolderLabel = WiFiTransferServer.selectedIOSFilesFolderDisplayName
+                        hasCustomFolder = true
+                    }
                 }
             }
             .onAppear {
