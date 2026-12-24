@@ -16,17 +16,25 @@ enum MotionRegionKind: String, Codable {
 }
 
 enum MotionDriveMode: String, CaseIterable, Identifiable {
-    case hybrid = "Kết hợp"
-    case sensor = "Lắc ĐT / Chạm"
     case auto = "Tự động"
+    case sensor = "Rung ĐT"
+    case hybrid = "Kết hợp"
     var id: String { rawValue }
 }
 
 enum MotionAutoPattern: String, CaseIterable, Identifiable {
-    case bounce = "Nhún"
+    case jogging = "Chạy bộ"
+    case bounce = "Lên xuống"
     case sway = "Lắc ngang"
     case orbit = "Xoay tròn"
     var id: String { rawValue }
+}
+
+enum WindDirection: String, CaseIterable, Identifiable {
+    case right = "Thổi phải"
+    case left = "Thổi trái"
+    var id: String { rawValue }
+    var sign: Float { self == .right ? 1.0 : -1.0 }
 }
 
 /// Một vùng chuyển động đàn hồi (vòng tròn, elip hoặc vùng vẽ tay tự do)
@@ -59,8 +67,8 @@ struct MotionRegion: Identifiable {
         id: UUID = UUID(),
         kind: MotionRegionKind = .circle,
         center: CGPoint,
-        radiusX: CGFloat = 0.14,
-        radiusY: CGFloat = 0.14,
+        radiusX: CGFloat = 0.13,
+        radiusY: CGFloat = 0.13,
         softness: Float = 0.55,
         elasticity: Float = 0.72,
         freehandPoints: [CGPoint] = []
@@ -78,7 +86,7 @@ struct MotionRegion: Identifiable {
         }
     }
 
-    /// Tính tâm và bảng tra bán kính 360° theo góc cực từ nét vẽ tay (tham khảo cơ chế lookup 360° của AndWobble)
+    /// Tính tâm và bảng tra bán kính 360° theo góc cực từ nét vẽ tay
     mutating func recomputePolarLookup() {
         guard freehandPoints.count >= 3 else { return }
         var sumX: CGFloat = 0
@@ -116,7 +124,6 @@ struct MotionRegion: Identifiable {
                 let sx = Float(p2.x - p1.x)
                 let sy = Float(p2.y - p1.y)
 
-                // Giao điểm tia (t * dir) với đoạn (p1 + u * s)
                 let denom = dirX * sy - dirY * sx
                 if abs(denom) < 1e-6 { continue }
                 let t = (x1 * sy - y1 * sx) / denom
@@ -128,7 +135,6 @@ struct MotionRegion: Identifiable {
             table[deg] = bestT
         }
 
-        // Làm mượt bảng bán kính để biến dạng không bị gãy góc
         var smoothed = table
         for deg in 0..<360 {
             var acc: Float = 0
@@ -160,6 +166,8 @@ struct MotionRegion: Identifiable {
 /// Dữ liệu điểm mốc khuôn mặt từ Apple Vision (chuẩn hóa [0, 1], gốc trên-trái)
 struct FaceMotionFeature: Identifiable {
     let id = UUID()
+    var faceBox: CGRect
+
     var leftEyeCenter: CGPoint
     var leftEyeWidth: CGFloat
     var leftEyeHeight: CGFloat
@@ -177,18 +185,23 @@ struct FaceMotionFeature: Identifiable {
 }
 
 struct MotionSettings {
-    var driveMode: MotionDriveMode = .hybrid
-    var autoPattern: MotionAutoPattern = .bounce
+    var driveMode: MotionDriveMode = .auto
+    var autoPattern: MotionAutoPattern = .jogging
     var intensity: Float = 1.0       // 0.1 ... 2.0
     var speed: Float = 1.0           // 0.25 ... 3.0
     var enableBlink: Bool = false
-    var blinkInterval: Float = 3.2   // giây
+    var blinkInterval: Float = 3.0   // giây
+    var blinkStrength: Float = 1.15  // 0.4 (nhẹ) ... 1.6 (rộng/khép kín)
     var enableSmile: Bool = false
-    var smileIntensity: Float = 0.45 // 0.0 ... 1.0
+    var smileIntensity: Float = 0.65 // 0.1 ... 1.3
+    var enableWind: Bool = false
+    var windIntensity: Float = 0.55  // 0.1 ... 1.5
+    var windSpeed: Float = 1.0       // 0.3 ... 2.5
+    var windDirection: WindDirection = .right
     var exportDuration: Double = 6.0 // giây
 }
 
-// MARK: - Metal Uniforms (khớp layout bộ nhớ với MSL shader)
+// MARK: - Metal Uniforms
 
 struct MotionRegionGPU {
     var center: SIMD2<Float>
@@ -201,6 +214,8 @@ struct MotionRegionGPU {
 }
 
 struct FaceMotionGPU {
+    var faceCenter: SIMD2<Float>
+    var faceSize: SIMD2<Float>
     var leftEyeCenter: SIMD2<Float>
     var leftEyeSize: SIMD2<Float>
     var rightEyeCenter: SIMD2<Float>
@@ -219,9 +234,13 @@ struct MotionFrameUniforms {
     var imageSize: SIMD2<Float>
     var regionCount: Int32
     var faceCount: Int32
+    var windTime: Float
+    var windAmount: Float
+    var windDir: Float
+    var padding: Float = 0
 }
 
-// MARK: - Metal Shader Source (60 FPS GPU Warp + Natural Blink & Smile)
+// MARK: - Metal Shader Source (60 FPS GPU Warp + Natural Blink/Smile + Hair Wind)
 
 private let motionMetalShaderSource = """
 #include <metal_stdlib>
@@ -238,6 +257,8 @@ struct MotionRegionGPU {
 };
 
 struct FaceMotionGPU {
+    float2 faceCenter;
+    float2 faceSize;
     float2 leftEyeCenter;
     float2 leftEyeSize;
     float2 rightEyeCenter;
@@ -256,6 +277,10 @@ struct MotionFrameUniforms {
     float2 imageSize;
     int regionCount;
     int faceCount;
+    float windTime;
+    float windAmount;
+    float windDir;
+    float padding;
 };
 
 struct VertexOut {
@@ -339,11 +364,51 @@ fragment float4 motionFragmentShader(
     float2 sampleUV = uv - totalOffset;
     float eyeLidShade = 0.0;
 
-    // 2. Chuyển động khuôn mặt tự nhiên (Chớp mắt + Mỉm cười)
+    // 2. Gió thổi nhẹ tóc con bay bay (bảo vệ vùng giữa khuôn mặt, chỉ tác động viền tóc/đầu)
+    if (uniforms.windAmount > 0.005) {
+        float hairMask = 0.0;
+        if (uniforms.faceCount > 0) {
+            for (int f = 0; f < uniforms.faceCount; f++) {
+                FaceMotionGPU face = faces[f];
+                // Tâm vùng tóc hơi cao hơn tâm mặt
+                float2 hairCenter = face.faceCenter + float2(0.0, -face.faceSize.y * 0.10);
+                float2 outerR = face.faceSize * float2(1.25, 1.35);
+                float2 dOuter = (uv - hairCenter) / max(float2(0.05), outerR);
+                float outerDist = length(dOuter);
+
+                // Bảo vệ phần mắt/mũi/miệng ở lõi mặt
+                float2 innerR = face.faceSize * float2(0.46, 0.52);
+                float2 dInner = (uv - face.faceCenter) / max(float2(0.03), innerR);
+                float innerDist = length(dInner);
+
+                float outerW = 1.0 - smoothstep(0.45, 1.0, outerDist);
+                float innerProtect = smoothstep(0.70, 1.15, innerDist);
+                hairMask = max(hairMask, outerW * innerProtect);
+            }
+        } else {
+            // Nếu không nhận diện được khuôn mặt, tạo mặt nạ gió nhẹ ở 2/3 phía trên ảnh
+            hairMask = (1.0 - smoothstep(0.15, 0.75, uv.y)) * 0.85;
+        }
+
+        if (hairMask > 0.005) {
+            float t = uniforms.windTime;
+            float dir = uniforms.windDir;
+            // Sóng gió đa tần số để tóc con bay lơ thơ tự nhiên
+            float wave1 = sin(uv.y * 26.0 - t * 3.1 + uv.x * 8.0 * dir);
+            float wave2 = cos(uv.y * 48.0 + uv.x * 19.0 - t * 4.7);
+            float gust = 0.62 + 0.38 * sin(t * 1.45 + uv.y * 5.0);
+
+            float dx = (0.0045 * wave1 + 0.0022 * wave2 + 0.0025 * dir) * uniforms.windAmount * gust * hairMask;
+            float dy = (0.0018 * wave2 - 0.0012 * abs(wave1)) * uniforms.windAmount * hairMask;
+            sampleUV -= float2(dx, dy);
+        }
+    }
+
+    // 3. Chuyển động khuôn mặt tự nhiên (Chớp mắt + Mỉm cười)
     for (int f = 0; f < uniforms.faceCount; f++) {
         FaceMotionGPU face = faces[f];
 
-        // --- Chớp mắt tự nhiên (2 mắt) ---
+        // --- Chớp mắt (có tùy chọn nhẹ <-> rộng/khép kín) ---
         if (face.blinkAmount > 0.005) {
             for (int e = 0; e < 2; e++) {
                 float2 eCenter = (e == 0) ? face.leftEyeCenter : face.rightEyeCenter;
@@ -354,51 +419,49 @@ fragment float4 motionFragmentShader(
                 d.x *= aspect;
                 float2 local = rotate2D(d, -eAngle);
 
-                float rx = max(0.012, eSize.x * aspect * 0.78);
-                float ry = max(0.008, eSize.y * 1.35);
+                float rx = max(0.015, eSize.x * aspect * 0.92);
+                float ry = max(0.012, eSize.y * 1.85);
 
                 float nx = local.x / rx;
                 float ny = local.y / ry;
                 float dist2 = nx * nx + ny * ny;
 
                 if (dist2 < 1.0) {
-                    float falloff = pow(1.0 - dist2, 1.6);
+                    float falloff = pow(1.0 - dist2, 1.25);
                     float blink = face.blinkAmount;
-                    // Kéo mi trên xuống nhiều hơn (82%), mi dưới nhích nhẹ lên (18%)
-                    float targetY = (ny < 0.0)
-                        ? (-ny * ry * 0.85 * blink)
-                        : (-ny * ry * 0.25 * blink);
-                    float2 localShift = float2(0.0, targetY * falloff);
+                    // Kéo mi trên xuống khép vào đường mí dưới, mi dưới nhích nhẹ lên
+                    float pull = (ny < 0.05)
+                        ? ((0.18 - ny) * ry * 1.05 * blink)
+                        : (-ny * ry * 0.35 * blink);
+                    float2 localShift = float2(0.0, pull * falloff);
                     float2 worldShift = rotate2D(localShift, eAngle);
                     worldShift.x /= aspect;
                     sampleUV -= worldShift;
 
-                    // Tạo bóng nếp mí mắt nhẹ khi khép mắt để giống thật
-                    float lidBand = exp(-pow((ny - 0.12) * 3.0, 2.0)) * (1.0 - clamp(abs(nx), 0.0, 1.0));
-                    eyeLidShade = max(eyeLidShade, lidBand * blink * 0.16);
+                    float lidBand = exp(-pow((ny - 0.14) * 2.8, 2.0)) * (1.0 - clamp(abs(nx), 0.0, 1.0));
+                    eyeLidShade = max(eyeLidShade, lidBand * clamp(blink, 0.0, 1.2) * 0.22);
                 }
             }
         }
 
-        // --- Mỉm cười tự nhiên (nâng khóe môi & gò má nhẹ) ---
+        // --- Mỉm cười (nâng khóe môi + mở nhẹ + nâng gò má) ---
         if (face.smileAmount > 0.005) {
             float2 d = sampleUV - face.mouthCenter;
             d.x *= aspect;
             float2 local = rotate2D(d, -face.mouthAngle);
 
-            float mx = max(0.02, face.mouthSize.x * aspect * 0.95);
-            float my = max(0.015, face.mouthSize.y * 2.2);
+            float mx = max(0.025, face.mouthSize.x * aspect * 1.12);
+            float my = max(0.018, face.mouthSize.y * 2.6);
 
             float nx = local.x / mx;
             float ny = local.y / my;
             float dist2 = nx * nx + ny * ny;
 
             if (dist2 < 1.0) {
-                float radial = pow(1.0 - dist2, 1.4);
-                // Hai khóe môi (|nx| lớn) được nhếch lên trên (-y trong tọa độ ảnh) và giãn nhẹ ra ngoài
-                float cornerFactor = smoothstep(0.15, 0.85, abs(nx));
-                float liftY = -my * 0.28 * face.smileAmount * cornerFactor * radial;
-                float widenX = sign(nx) * mx * 0.08 * face.smileAmount * cornerFactor * radial;
+                float radial = pow(1.0 - dist2, 1.25);
+                float cornerFactor = smoothstep(0.10, 0.85, abs(nx));
+                float liftY = -my * 0.48 * face.smileAmount * cornerFactor * radial;
+                float widenX = sign(nx) * mx * 0.13 * face.smileAmount * cornerFactor * radial;
 
                 float2 localShift = float2(widenX, liftY);
                 float2 worldShift = rotate2D(localShift, face.mouthAngle);
@@ -434,7 +497,7 @@ final class PhotoMotionEngine: ObservableObject {
     private var lastAccel = CMAcceleration(x: 0, y: 0, z: 0)
     private var hasLastAccel = false
     private var simTime: Double = 0
-    private var blinkTimer: Float = 0
+    private var windPhase: Double = 0
 
     // Metal resources
     let device: MTLDevice?
@@ -451,7 +514,6 @@ final class PhotoMotionEngine: ObservableObject {
         self.commandQueue = device?.makeCommandQueue()
         setupMetal()
 
-        // Tạo sẵn 2 vòng tròn mặc định cân đối để người dùng chỉnh/lắc ngay
         addTwoDefaultCircles()
     }
 
@@ -481,11 +543,19 @@ final class PhotoMotionEngine: ObservableObject {
         }
     }
 
+    /// Tỉ lệ khung ảnh để chuyển bán kính chuẩn thành hình tròn đều 1:1 trên màn hình
+    private var circleAspectRatio: CGFloat {
+        guard imageSize.height > 0 else { return 1.0 }
+        return imageSize.width / imageSize.height
+    }
+
     // MARK: - Region Management
 
     func addTwoDefaultCircles() {
-        let r1 = MotionRegion(kind: .circle, center: CGPoint(x: 0.36, y: 0.50), radiusX: 0.13, radiusY: 0.13)
-        let r2 = MotionRegion(kind: .circle, center: CGPoint(x: 0.64, y: 0.50), radiusX: 0.13, radiusY: 0.13)
+        let rx: CGFloat = 0.13
+        let ry = min(0.42, rx * circleAspectRatio)
+        let r1 = MotionRegion(kind: .circle, center: CGPoint(x: 0.36, y: 0.50), radiusX: rx, radiusY: ry)
+        let r2 = MotionRegion(kind: .circle, center: CGPoint(x: 0.64, y: 0.50), radiusX: rx, radiusY: ry)
         regions = [r1, r2]
         selectedRegionID = r1.id
     }
@@ -493,11 +563,13 @@ final class PhotoMotionEngine: ObservableObject {
     func addCircleRegion() {
         guard regions.count < 16 else { return }
         let offset = CGFloat(regions.count % 4) * 0.04
+        let rx: CGFloat = 0.13
+        let ry = min(0.42, rx * circleAspectRatio)
         let region = MotionRegion(
             kind: .circle,
             center: CGPoint(x: min(0.8, 0.45 + offset), y: min(0.8, 0.45 + offset)),
-            radiusX: 0.13,
-            radiusY: 0.13
+            radiusX: rx,
+            radiusY: ry
         )
         regions.append(region)
         selectedRegionID = region.id
@@ -516,6 +588,7 @@ final class PhotoMotionEngine: ObservableObject {
 
     func deleteSelectedRegion() {
         guard let id = selectedRegionID else { return }
+        selectedRegionID = nil
         regions.removeAll { $0.id == id }
         selectedRegionID = regions.first?.id
     }
@@ -531,9 +604,8 @@ final class PhotoMotionEngine: ObservableObject {
         }
     }
 
-    /// Tác động lực khi người dùng chạm/vuốt lên vùng ảnh
     func poke(at normalizedPoint: CGPoint, velocity: CGPoint) {
-        let scale: Float = 0.00055 * settings.intensity
+        let scale: Float = 0.0006 * settings.intensity
         for i in regions.indices {
             let dx = Float(normalizedPoint.x - regions[i].center.x)
             let dy = Float(normalizedPoint.y - regions[i].center.y)
@@ -559,7 +631,7 @@ final class PhotoMotionEngine: ObservableObject {
                 let dAx = Float(acc.x - self.lastAccel.x)
                 let dAy = Float(-(acc.y - self.lastAccel.y))
                 if self.isPlaying && (self.settings.driveMode == .sensor || self.settings.driveMode == .hybrid) {
-                    let forceScale: Float = 0.48 * self.settings.intensity
+                    let forceScale: Float = 0.52 * self.settings.intensity
                     for i in self.regions.indices {
                         let f = self.regions[i].elasticity
                         let accMul = 0.1 + 3.0 * f * f
@@ -593,14 +665,20 @@ final class PhotoMotionEngine: ObservableObject {
 
             for obs in observations.prefix(4) {
                 guard let lm = obs.landmarks else { continue }
-                let box = obs.boundingBox // normalized bottom-left
+                let box = obs.boundingBox // bottom-left normalized
+                let topLeftBox = CGRect(
+                    x: box.origin.x,
+                    y: 1.0 - (box.origin.y + box.height),
+                    width: box.width,
+                    height: box.height
+                )
 
                 func convertPoints(_ region: VNFaceLandmarkRegion2D?) -> [CGPoint] {
                     guard let region else { return [] }
                     return region.normalizedPoints.map { pt in
                         let nx = box.origin.x + pt.x * box.width
                         let nyBottom = box.origin.y + pt.y * box.height
-                        return CGPoint(x: nx, y: 1.0 - nyBottom) // chuyển sang top-left
+                        return CGPoint(x: nx, y: 1.0 - nyBottom)
                     }
                 }
 
@@ -626,6 +704,7 @@ final class PhotoMotionEngine: ObservableObject {
 
                 detected.append(
                     FaceMotionFeature(
+                        faceBox: topLeftBox,
                         leftEyeCenter: leftEye.0, leftEyeWidth: leftEye.1, leftEyeHeight: leftEye.2, leftEyeAngle: leftEye.3,
                         rightEyeCenter: rightEye.0, rightEyeWidth: rightEye.1, rightEyeHeight: rightEye.2, rightEyeAngle: rightEye.3,
                         mouthCenter: mouth.0, mouthWidth: mouth.1, mouthHeight: mouth.2, mouthAngle: mouth.3
@@ -641,45 +720,53 @@ final class PhotoMotionEngine: ObservableObject {
         }
     }
 
-    // MARK: - Spring-Damper Physics Step (Tham khảo d/a/a.java của AndWobble)
+    // MARK: - Spring-Damper Physics Step (Mượt mà, có nhịp chạy bộ / lò xo lên xuống)
 
     func stepSimulation(dt rawDt: Float) {
         guard isPlaying else { return }
         let dt = min(max(rawDt, 1.0 / 120.0), 1.0 / 24.0)
         simTime += Double(dt)
-        blinkTimer += dt
+        windPhase += Double(dt * settings.windSpeed)
 
-        // Áp dụng dao động tự động nếu ở chế độ Auto hoặc Hybrid
         let autoEnabled = (settings.driveMode == .auto || settings.driveMode == .hybrid)
-        let omega = 2.0 * Float.pi * (0.85 * settings.speed)
+        let omega = 2.0 * Float.pi * (1.25 * settings.speed)
         let t = Float(simTime)
 
         for i in regions.indices {
             let f = regions[i].elasticity
-            let amp = (0.10 + 0.30 * f) * settings.intensity
+            let amp = (0.12 + 0.30 * f) * settings.intensity
             let friction = 0.60 * (1.0 - f)
-            let stiffness = (1.0 - f) * (0.6 + 0.7 * settings.speed)
+            let stiffness = (1.0 - f) * (0.55 + 0.65 * settings.speed)
             let accMul = 0.10 + 3.0 * f * f
 
-            // Lực tự động nhịp nhàng (có pha lệch nhẹ giữa các vùng cho tự nhiên)
             if autoEnabled {
-                let phase = Float(i) * 0.45
-                let autoScale = 1.65 * settings.intensity * accMul
+                // Pha lệch nhẹ để 2 vùng chuyển động tự nhiên như bước chạy
+                let phase = Float(i) * 0.35
+                let driveForce = 2.15 * settings.intensity * accMul
                 switch settings.autoPattern {
+                case .jogging:
+                    // Nhịp chạy bộ tưng tưng: sóng bật dọc (|sin| bất đối xứng) + nảy lò xo đàn hồi mượt
+                    let stepAngle = (omega * t + phase) * 0.5
+                    let jogWave = abs(sin(stepAngle)) * 2.0 - 0.85
+                    let rebound = sin(omega * t + phase) * 0.45
+                    regions[i].impulseY += (jogWave + rebound) * driveForce * dt
+                    regions[i].impulseX += sin(stepAngle + 0.4) * driveForce * 0.14 * dt
                 case .bounce:
-                    regions[i].impulseY += sin(omega * t + phase) * autoScale * dt
-                    regions[i].impulseX += cos(omega * 0.5 * t + phase) * autoScale * 0.18 * dt
+                    // Nhún lên xuống thuần dọc
+                    regions[i].impulseY += sin(omega * t + phase) * driveForce * dt
                 case .sway:
-                    regions[i].impulseX += sin(omega * t + phase) * autoScale * dt
-                    regions[i].impulseY += sin(omega * 2.0 * t + phase) * autoScale * 0.16 * dt
+                    // Lắc ngang trái-phải
+                    regions[i].impulseX += sin(omega * t + phase) * driveForce * dt
+                    regions[i].impulseY += sin(omega * 2.0 * t + phase) * driveForce * 0.18 * dt
                 case .orbit:
-                    regions[i].impulseX += cos(omega * t + phase) * autoScale * 0.85 * dt
-                    regions[i].impulseY += sin(omega * t + phase) * autoScale * 0.85 * dt
+                    // Xoay tròn mượt
+                    regions[i].impulseX += cos(omega * t + phase) * driveForce * 0.85 * dt
+                    regions[i].impulseY += sin(omega * t + phase) * driveForce * 0.85 * dt
                 }
             }
 
-            // 1. Giảm chấn (Damping)
-            let damping = max(0.1, 1.0 - (0.1 + 8.0 * friction * friction) * dt)
+            // 1. Giảm chấn
+            let damping = max(0.12, 1.0 - (0.1 + 8.0 * friction * friction) * dt)
             var vx = regions[i].velX * damping
             var vy = regions[i].velY * damping
 
@@ -691,11 +778,11 @@ final class PhotoMotionEngine: ObservableObject {
             regions[i].impulseY = 0
 
             // 3. Lực kéo lò xo về tâm
-            let springK = -dt * (1.0 + 300.0 * stiffness * stiffness)
+            let springK = -dt * (1.0 + 260.0 * stiffness * stiffness)
             vx += regions[i].dispX * springK
             vy += regions[i].dispY * springK
 
-            // 4. Tích phân vị trí & giới hạn biên đàn hồi
+            // 4. Tích phân & giới hạn biên đàn hồi
             var nx = regions[i].dispX + vx * dt
             var ny = regions[i].dispY + vy * dt
 
@@ -708,7 +795,6 @@ final class PhotoMotionEngine: ObservableObject {
                 nx *= clampScale
                 ny *= clampScale
 
-                // Nảy đàn hồi vào trong
                 let normX = nx / max(1e-5, ratio * boundR)
                 let normY = ny / max(1e-5, ratio * boundR)
                 let dot = vx * normX + vy * normY
@@ -730,22 +816,22 @@ final class PhotoMotionEngine: ObservableObject {
         guard settings.enableBlink else { return 0 }
         let period = max(1.2, settings.blinkInterval)
         let phase = t.truncatingRemainder(dividingBy: period)
-        let blinkDur: Float = 0.22
+        let blinkDur: Float = 0.25
         guard phase < blinkDur else { return 0 }
         let u = phase / blinkDur
-        // Đường cong chớp mắt tự nhiên: khép nhanh (0..0.38), giữ nhẹ, mở mượt (0.45..1.0)
-        if u < 0.38 {
-            return sin((u / 0.38) * (.pi / 2))
-        } else if u < 0.48 {
-            return 1.0
+        let curve: Float
+        if u < 0.36 {
+            curve = sin((u / 0.36) * (.pi / 2))
+        } else if u < 0.50 {
+            curve = 1.0
         } else {
-            return cos(((u - 0.48) / 0.52) * (.pi / 2))
+            curve = cos(((u - 0.50) / 0.50) * (.pi / 2))
         }
+        return curve * settings.blinkStrength
     }
 
     private func currentSmileAmount(atTime t: Float) -> Float {
         guard settings.enableSmile else { return 0 }
-        // Nhịp cười tự nhiên + hơi thở nhẹ (dao động 85% - 100%)
         let breathe = 0.90 + 0.10 * sin(t * 1.4)
         return settings.smileIntensity * breathe
     }
@@ -767,7 +853,7 @@ final class PhotoMotionEngine: ObservableObject {
         guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: passDesc) else { return }
         encoder.setRenderPipelineState(pipelineState)
         encoder.setFragmentTexture(sourceTexture, index: 0)
-        encodeUniforms(encoder: encoder, time: Float(simTime))
+        encodeUniforms(encoder: encoder, time: Float(simTime), windTime: Float(windPhase))
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
 
@@ -775,7 +861,7 @@ final class PhotoMotionEngine: ObservableObject {
         cmdBuffer.commit()
     }
 
-    private func encodeUniforms(encoder: MTLRenderCommandEncoder, time: Float) {
+    private func encodeUniforms(encoder: MTLRenderCommandEncoder, time: Float, windTime: Float) {
         var regionArray: [MotionRegionGPU] = []
         var polarTable = [Float](repeating: 0.12, count: 16 * 360)
 
@@ -803,6 +889,8 @@ final class PhotoMotionEngine: ObservableObject {
         let smile = currentSmileAmount(atTime: time)
         var faceArray: [FaceMotionGPU] = faces.prefix(4).map { f in
             FaceMotionGPU(
+                faceCenter: SIMD2<Float>(Float(f.faceBox.midX), Float(f.faceBox.midY)),
+                faceSize: SIMD2<Float>(Float(f.faceBox.width), Float(f.faceBox.height)),
                 leftEyeCenter: SIMD2<Float>(Float(f.leftEyeCenter.x), Float(f.leftEyeCenter.y)),
                 leftEyeSize: SIMD2<Float>(Float(f.leftEyeWidth), Float(f.leftEyeHeight)),
                 rightEyeCenter: SIMD2<Float>(Float(f.rightEyeCenter.x), Float(f.rightEyeCenter.y)),
@@ -819,6 +907,7 @@ final class PhotoMotionEngine: ObservableObject {
         let actualFaceCount = Int32(faceArray.count)
         if faceArray.isEmpty {
             faceArray.append(FaceMotionGPU(
+                faceCenter: .zero, faceSize: .zero,
                 leftEyeCenter: .zero, leftEyeSize: .zero,
                 rightEyeCenter: .zero, rightEyeSize: .zero,
                 mouthCenter: .zero, mouthSize: .zero,
@@ -830,7 +919,10 @@ final class PhotoMotionEngine: ObservableObject {
         var uniforms = MotionFrameUniforms(
             imageSize: SIMD2<Float>(Float(imageSize.width), Float(imageSize.height)),
             regionCount: Int32(min(regions.count, 16)),
-            faceCount: actualFaceCount
+            faceCount: actualFaceCount,
+            windTime: windTime,
+            windAmount: settings.enableWind ? settings.windIntensity : 0,
+            windDir: settings.windDirection.sign
         )
 
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
@@ -851,7 +943,6 @@ final class PhotoMotionEngine: ObservableObject {
             throw NSError(domain: "PhotoMotion", code: -1, userInfo: [NSLocalizedDescriptionKey: "Thiết bị không hỗ trợ Metal render."])
         }
 
-        // Tính kích thước chẵn chia hết cho 2 theo tỷ lệ ảnh gốc
         let aspect = imageSize.width / max(1, imageSize.height)
         let targetH: Int
         let targetW: Int
@@ -902,9 +993,9 @@ final class PhotoMotionEngine: ObservableObject {
             throw NSError(domain: "PhotoMotion", code: -2, userInfo: [NSLocalizedDescriptionKey: "Không thể tạo bộ đệm render GPU."])
         }
 
-        // Tạo bản sao regions để export chạy tự động mượt mà từ trạng thái nghỉ
         let savedRegions = regions
         let savedSimTime = simTime
+        let savedWindPhase = windPhase
         let savedPlaying = isPlaying
         let savedMode = settings.driveMode
 
@@ -914,6 +1005,7 @@ final class PhotoMotionEngine: ObservableObject {
         }
         resetDisplacements()
         simTime = 0
+        windPhase = 0
 
         let totalFrames = max(1, Int((durationSeconds * Double(fps)).rounded()))
         let dt = Float(1.0 / Double(fps))
@@ -937,7 +1029,7 @@ final class PhotoMotionEngine: ObservableObject {
             if let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: passDesc) {
                 encoder.setRenderPipelineState(pipelineState)
                 encoder.setFragmentTexture(sourceTexture, index: 0)
-                encodeUniforms(encoder: encoder, time: Float(simTime))
+                encodeUniforms(encoder: encoder, time: Float(simTime), windTime: Float(windPhase))
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
                 encoder.endEncoding()
             }
@@ -985,9 +1077,9 @@ final class PhotoMotionEngine: ObservableObject {
             }
         }
 
-        // Khôi phục trạng thái preview ban đầu
         regions = savedRegions
         simTime = savedSimTime
+        windPhase = savedWindPhase
         isPlaying = savedPlaying
         settings.driveMode = savedMode
 
