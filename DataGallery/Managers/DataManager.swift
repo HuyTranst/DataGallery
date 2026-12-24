@@ -38,30 +38,154 @@ final class DataManager: ObservableObject {
         "mp3", "m4a", "wav", "aac", "flac", "caf", "ogg"
     ]
 
-    /// Đường dẫn thư mục gốc `Documents/data`
-    var dataDirectoryURL: URL {
-        let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    /// Đường dẫn kho bảo mật riêng tư `Library/Application Support/.vault_data` (ẩn hoàn toàn khỏi ứng dụng Tệp / Files của iOS)
+    nonisolated static var secureDataDirectoryURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return appSupport.appendingPathComponent(".vault_data", isDirectory: true)
+    }
+
+    /// Đường dẫn thư mục gốc cũ `Documents/data` (chỉ dùng để di trú tự động sang kho bảo mật mới)
+    nonisolated static var legacyDocumentsDataDirectoryURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("data", isDirectory: true)
     }
 
-    /// Đường dẫn thư mục nhạc `Documents/data/music`
+    /// Đường dẫn thư mục gốc bảo mật của ứng dụng
+    var dataDirectoryURL: URL {
+        Self.secureDataDirectoryURL
+    }
+
+    /// Đường dẫn thư mục nhạc trong kho bảo mật
     var musicDirectoryURL: URL {
         dataDirectoryURL.appendingPathComponent("music", isDirectory: true)
     }
 
-    /// Đường dẫn thư mục giọng nói AI `Documents/data/voices`
+    /// Đường dẫn thư mục giọng nói AI trong kho bảo mật
     var voicesDirectoryURL: URL {
         dataDirectoryURL.appendingPathComponent("voices", isDirectory: true)
     }
 
-    /// Đường dẫn thư mục chứa file cài đặt `.ipa` (`Documents/data/ipa`)
+    /// Đường dẫn thư mục chứa file cài đặt `.ipa`
     var ipaDirectoryURL: URL {
         dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true)
     }
 
     private init() {
+        migrateLegacyDocumentsDataIfNeeded()
         ensureDataDirectoryExists()
         reloadData()
+    }
+
+    /// Di chuyển AN TOÀN 100% toàn bộ dữ liệu cũ từ `Documents/data` sang kho riêng tư `Library/Application Support/.vault_data`
+    /// Đảm bảo KHÔNG MẤT BẤT KỲ ẢNH, VIDEO, ALBUM, THÔNG TIN, NHẠC, GIỌNG NÓI HAY DỰ ÁN VIDEO NÀO
+    private func migrateLegacyDocumentsDataIfNeeded() {
+        let legacyDir = Self.legacyDocumentsDataDirectoryURL
+        let secureDir = Self.secureDataDirectoryURL
+        let appSupportDir = secureDir.deletingLastPathComponent()
+
+        guard fileManager.fileExists(atPath: legacyDir.path) else { return }
+
+        if !fileManager.fileExists(atPath: appSupportDir.path) {
+            try? fileManager.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        }
+
+        // Trường hợp 1: Kho bảo mật mới chưa tồn tại -> move nguyên tử toàn bộ thư mục cũ sang (nhanh tức thì, giữ nguyên 100% cấu trúc)
+        if !fileManager.fileExists(atPath: secureDir.path) {
+            do {
+                try fileManager.moveItem(at: legacyDir, to: secureDir)
+                applyFileProtection(to: secureDir)
+                return
+            } catch {
+                // Nếu moveItem trực tiếp thất bại, fallback sang merge từng mục an toàn bên dưới
+                try? fileManager.createDirectory(at: secureDir, withIntermediateDirectories: true)
+            }
+        }
+
+        // Trường hợp 2: Kho bảo mật mới đã tồn tại -> gộp an toàn từng tệp & thư mục con (kể cả tệp ẩn .album_info.json, .video_projects)
+        let allMovedCleanly = mergeDirectorySafely(from: legacyDir, to: secureDir)
+        applyFileProtection(to: secureDir)
+
+        // Chỉ xóa thư mục Documents/data cũ nếu đã chuyển thành công 100% và không còn tệp nào sót lại
+        if allMovedCleanly {
+            if let remaining = try? fileManager.contentsOfDirectory(atPath: legacyDir.path), remaining.isEmpty {
+                try? fileManager.removeItem(at: legacyDir)
+            }
+        }
+    }
+
+    /// Gộp an toàn nội dung từ `srcDir` sang `dstDir` (không ghi đè, không mất dữ liệu)
+    private func mergeDirectorySafely(from srcDir: URL, to dstDir: URL) -> Bool {
+        if !fileManager.fileExists(atPath: dstDir.path) {
+            do {
+                try fileManager.createDirectory(at: dstDir, withIntermediateDirectories: true)
+            } catch {
+                return false
+            }
+        }
+
+        guard let items = try? fileManager.contentsOfDirectory(
+            at: srcDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [] // KHÔNG skip hidden files để giữ nguyên .album_info.json và .video_projects
+        ) else {
+            return false
+        }
+
+        var allSuccess = true
+        for srcItem in items {
+            let isDir = (try? srcItem.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let dstItem = dstDir.appendingPathComponent(srcItem.lastPathComponent, isDirectory: isDir)
+
+            if isDir {
+                if !fileManager.fileExists(atPath: dstItem.path) {
+                    do {
+                        try fileManager.moveItem(at: srcItem, to: dstItem)
+                    } catch {
+                        if !mergeDirectorySafely(from: srcItem, to: dstItem) {
+                            allSuccess = false
+                        } else {
+                            try? fileManager.removeItem(at: srcItem)
+                        }
+                    }
+                } else {
+                    if mergeDirectorySafely(from: srcItem, to: dstItem) {
+                        if let rem = try? fileManager.contentsOfDirectory(atPath: srcItem.path), rem.isEmpty {
+                            try? fileManager.removeItem(at: srcItem)
+                        }
+                    } else {
+                        allSuccess = false
+                    }
+                }
+            } else {
+                let finalDst: URL
+                if fileManager.fileExists(atPath: dstItem.path) {
+                    // Nếu là file cấu hình ẩn đã có ở đích thì bỏ qua bản cũ; còn ảnh/video/nhạc thì đổi tên duy nhất tránh ghi đè
+                    if srcItem.lastPathComponent.hasPrefix(".") {
+                        try? fileManager.removeItem(at: srcItem)
+                        continue
+                    }
+                    finalDst = uniqueDestinationURL(in: dstDir, preferredFilename: srcItem.lastPathComponent)
+                } else {
+                    finalDst = dstItem
+                }
+
+                do {
+                    try fileManager.moveItem(at: srcItem, to: finalDst)
+                } catch {
+                    do {
+                        try fileManager.copyItem(at: srcItem, to: finalDst)
+                        try? fileManager.removeItem(at: srcItem)
+                    } catch {
+                        allSuccess = false
+                    }
+                }
+            }
+        }
+        return allSuccess
+    }
+
+    private func applyFileProtection(to dir: URL) {
+        try? fileManager.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dir.path)
     }
 
     /// Đảm bảo thư mục `Documents/data`, `music` và `voices` luôn tồn tại

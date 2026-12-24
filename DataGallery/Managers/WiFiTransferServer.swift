@@ -27,8 +27,7 @@ final class WiFiTransferServer: ObservableObject {
     ]
 
     private var dataDirectoryURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("data", isDirectory: true)
+        DataManager.secureDataDirectoryURL
     }
 
     func start(port: UInt16 = 8080) {
@@ -1083,7 +1082,7 @@ final class WiFiTransferServer: ObservableObject {
     }
 
     private var documentsRootURL: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true)
     }
 
     /// Thực thi tác vụ đọc/xóa an toàn trên thư mục iOS Files đang hoạt động (tự động start/stop Security-Scoped Resource)

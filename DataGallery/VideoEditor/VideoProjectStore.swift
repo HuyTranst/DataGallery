@@ -70,25 +70,33 @@ final class VideoProjectStore: ObservableObject {
         loadAllProjects()
     }
 
-    /// Chuyển đổi URL tuyệt đối trong `Documents/data/...` sang đường dẫn tương đối để lưu dự án bền vững
+    /// Chuyển đổi URL tuyệt đối trong kho bảo mật sang đường dẫn tương đối để lưu dự án bền vững
     nonisolated static func relativePath(for fileURL: URL) -> String {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dataRoot = docs.appendingPathComponent("data", isDirectory: true).standardizedFileURL.path
+        let dataRoot = DataManager.secureDataDirectoryURL.standardizedFileURL.path
+        let legacyRoot = DataManager.legacyDocumentsDataDirectoryURL.standardizedFileURL.path
         let filePath = fileURL.standardizedFileURL.path
         if filePath.hasPrefix(dataRoot) {
             let trimmed = String(filePath.dropFirst(dataRoot.count))
             return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         }
+        if filePath.hasPrefix(legacyRoot) {
+            let trimmed = String(filePath.dropFirst(legacyRoot.count))
+            return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
         return fileURL.path
     }
 
-    /// Giải mã đường dẫn tương đối thành URL thật
+    /// Giải mã đường dẫn tương đối thành URL thật trong kho bảo mật (tự tương thích đường dẫn cũ đã di trú)
     nonisolated static func resolveURL(for relativePath: String) -> URL {
         if relativePath.hasPrefix("/") {
+            let legacyRoot = DataManager.legacyDocumentsDataDirectoryURL.standardizedFileURL.path
+            if relativePath.hasPrefix(legacyRoot) {
+                let rel = String(relativePath.dropFirst(legacyRoot.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                return DataManager.secureDataDirectoryURL.appendingPathComponent(rel)
+            }
             return URL(fileURLWithPath: relativePath)
         }
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("data", isDirectory: true).appendingPathComponent(relativePath)
+        return DataManager.secureDataDirectoryURL.appendingPathComponent(relativePath)
     }
 
     /// Tạo `VideoTimelineClip` từ một `MediaItem` trong Album (không sao chép hay sửa file gốc)
