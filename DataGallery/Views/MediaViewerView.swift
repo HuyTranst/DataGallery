@@ -15,6 +15,7 @@ struct MediaViewerView: View {
     @State private var showingDeleteConfirm: Bool = false
     @State private var showingExportDialog: Bool = false
     @State private var showingImageEditor: Bool = false
+    @State private var showingMotionEditor: Bool = false
     @State private var shareFileURL: URL?
     @State private var showingSavedSuccessAlert: Bool = false
 
@@ -151,6 +152,16 @@ struct MediaViewerView: View {
                 .environmentObject(dataManager)
             }
         }
+        .fullScreenCover(isPresented: $showingMotionEditor) {
+            if let item = currentItem, item.type == .image {
+                PhotoMotionView(item: item) { exportedURL in
+                    if let created = dataManager.allItems.first(where: { $0.url == exportedURL }) {
+                        items.insert(created, at: currentIndex + 1)
+                    }
+                }
+                .environmentObject(dataManager)
+            }
+        }
         .sheet(isPresented: Binding(
             get: { shareFileURL != nil },
             set: { if !$0 { shareFileURL = nil } }
@@ -248,6 +259,13 @@ struct MediaViewerView: View {
                         showingImageEditor = true
                     } label: {
                         Label("Edit (Làm nét / Tăng phân giải)", systemImage: "wand.and.stars")
+                    }
+
+                    Button {
+                        isSlideshowRunning = false
+                        showingMotionEditor = true
+                    } label: {
+                        Label("Motion (Chuyển động ảnh)", systemImage: "sparkles.tv")
                     }
                 }
 
@@ -348,6 +366,22 @@ struct MediaViewerView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "wand.and.stars")
                             Text("Edit")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.2))
+                        .clipShape(Capsule())
+                    }
+
+                    Button {
+                        isSlideshowRunning = false
+                        showingMotionEditor = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles.tv")
+                            Text("Motion")
                                 .font(.subheadline.weight(.semibold))
                         }
                         .foregroundColor(.white)
