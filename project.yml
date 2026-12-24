@@ -51,6 +51,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: false
         LSApplicationQueriesSchemes:
           - apple-magnifier
+          - shareddocuments
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.huytranst.datagallery

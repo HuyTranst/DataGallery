@@ -40,6 +40,7 @@ struct WiFiTransferView: View {
     @State private var showingFolderPicker: Bool = false
     @State private var selectedFolderLabel: String = WiFiTransferServer.selectedIOSFilesFolderDisplayName
     @State private var hasCustomFolder: Bool = WiFiTransferServer.hasCustomIOSFilesFolder
+    @State private var customFolders: [IOSFilesBookmarkEntry] = WiFiTransferServer.loadCustomIOSFilesFolders()
 
     // Quản lý chọn nhiều / xóa / clear danh sách .IPA
     @State private var isSelectingIPA: Bool = false
@@ -106,39 +107,59 @@ struct WiFiTransferView: View {
                     Text("Giữ màn hình này mở trong lúc chuyển ảnh/video hoặc .ipa từ máy tính.")
                 }
 
-                // Chọn thư mục iOS Files cho mục "Quản lý File" trên Web
+                // Danh sách nhiều thư mục iOS Files cho mục "Quản lý File" trên Web
                 Section {
-                    HStack {
-                        Image(systemName: "folder.fill")
-                            .foregroundColor(.blue)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Thư mục đang quản lý trên Web")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Text(selectedFolderLabel)
-                                .font(.subheadline.weight(.semibold))
+                    if customFolders.isEmpty {
+                        Text("Chưa gắn thư mục nào. Web hiện chỉ quét được data/ipa.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(customFolders) { entry in
+                            HStack {
+                                Image(systemName: "folder.fill")
+                                    .foregroundColor(.blue)
+                                Text(entry.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    WiFiTransferServer.removeCustomIOSFilesFolder(id: entry.id)
+                                    refreshFolders()
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundColor(.red)
+                                }
+                                .buttonStyle(.borderless)
+                            }
                         }
                     }
 
                     Button {
                         showingFolderPicker = true
                     } label: {
-                        Label("Chọn thư mục từ ứng dụng Tệp (Files)...", systemImage: "folder.badge.plus")
+                        Label("Thêm thư mục từ ứng dụng Tệp (Files)...", systemImage: "folder.badge.plus")
+                    }
+
+                    Button {
+                        if let url = URL(string: "shareddocuments://") {
+                            openURL(url)
+                        }
+                    } label: {
+                        Label("Mở ứng dụng Tệp (dọn \"Đã xóa gần đây\")", systemImage: "trash.circle")
                     }
 
                     if hasCustomFolder {
                         Button(role: .destructive) {
                             WiFiTransferServer.clearCustomIOSFilesFolder()
-                            selectedFolderLabel = WiFiTransferServer.selectedIOSFilesFolderDisplayName
-                            hasCustomFolder = false
+                            refreshFolders()
                         } label: {
-                            Text("Quay về thư mục mặc định (Files App & data/ipa)")
+                            Text("Gỡ tất cả thư mục đã gắn")
                         }
                     }
                 } header: {
-                    Text("Quản lý File iOS trên Web")
+                    Text("Quản lý File iOS trên Web (\(customFolders.count) thư mục)")
                 } footer: {
-                    Text("Chọn bất kỳ thư mục nào trong ứng dụng Tệp (VD: Tải về / Downloads hoặc Trên iPhone) để quét tất cả mọi loại file (ảnh, video, tài liệu, văn bản, ipa...) trực tiếp trên trình duyệt máy tính.")
+                    Text("Thêm nhiều thư mục: Trên iPhone của tôi, Tải về, iCloud Drive... (chọn thư mục gốc để quét toàn bộ thư mục con). Web sẽ hiện đường dẫn thật, xóa nhiều tệp, dọn .Trash và tệp lỗi/không tồn tại. Riêng mục \"Đã xóa gần đây\" và \"Gần đây\" của hệ thống iOS bị khóa bảo mật, chỉ dọn được trong ứng dụng Tệp.")
                 }
 
                 // Danh sách file .IPA đã lưu trong Documents/data/ipa để cài bằng TrollStore
@@ -315,12 +336,12 @@ struct WiFiTransferView: View {
             .sheet(isPresented: $showingFolderPicker) {
                 IOSFolderPicker { folderURL in
                     if WiFiTransferServer.saveCustomIOSFilesFolder(url: folderURL) {
-                        selectedFolderLabel = WiFiTransferServer.selectedIOSFilesFolderDisplayName
-                        hasCustomFolder = true
+                        refreshFolders()
                     }
                 }
             }
             .onAppear {
+                refreshFolders()
                 UIApplication.shared.isIdleTimerDisabled = true
                 dataManager.reloadData()
                 server.start()
@@ -330,6 +351,12 @@ struct WiFiTransferView: View {
                 server.stop()
             }
         }
+    }
+
+    private func refreshFolders() {
+        customFolders = WiFiTransferServer.loadCustomIOSFilesFolders()
+        selectedFolderLabel = WiFiTransferServer.selectedIOSFilesFolderDisplayName
+        hasCustomFolder = !customFolders.isEmpty
     }
 
     private func toggleIPASelection(_ url: URL) {

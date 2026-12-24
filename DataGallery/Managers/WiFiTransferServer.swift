@@ -4,6 +4,14 @@ import UIKit
 import ImageIO
 import AVFoundation
 import Photos
+import CoreSpotlight
+
+/// Thư mục ứng dụng Tệp (Files) trên iOS đã được người dùng cấp quyền truy cập (Security-Scoped Bookmark)
+struct IOSFilesBookmarkEntry: Codable, Identifiable, Equatable {
+    let id: String
+    var name: String
+    var bookmarkData: Data
+}
 
 /// HTTP Server nội bộ chạy qua Wi-Fi local (giống AirDroid):
 /// - Upload ảnh/video từ máy tính vào Album trên iPhone
@@ -227,17 +235,28 @@ final class WiFiTransferServer: ObservableObject {
             let nameParam = urlComponents?.queryItems?.first(where: { $0.name == "name" })?.value ?? ""
             handleServeIPAFile(filename: nameParam, connection: connection)
         } else if method == "GET" && path == "/ios-files" {
-            handleScanIOSFiles(connection: connection)
+            let folderId = urlComponents?.queryItems?.first(where: { $0.name == "folderId" })?.value ?? "all"
+            handleScanIOSFiles(folderId: folderId, connection: connection)
         } else if method == "GET" && path == "/ios-file-thumb" {
+            let folderId = urlComponents?.queryItems?.first(where: { $0.name == "folderId" })?.value ?? ""
             let relPath = urlComponents?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
-            handleServeIOSFileThumb(relativePath: relPath, connection: connection)
+            handleServeIOSFileThumb(folderId: folderId, relativePath: relPath, connection: connection)
         } else if method == "GET" && path == "/ios-file" {
+            let folderId = urlComponents?.queryItems?.first(where: { $0.name == "folderId" })?.value ?? ""
             let relPath = urlComponents?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
             let isDownload = urlComponents?.queryItems?.first(where: { $0.name == "download" })?.value == "1"
-            handleServeIOSFile(relativePath: relPath, asAttachment: isDownload, connection: connection)
+            handleServeIOSFile(folderId: folderId, relativePath: relPath, asAttachment: isDownload, connection: connection)
         } else if method == "POST" && path == "/ios-files-delete" {
             readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
                 self.handleDeleteIOSFiles(bodyData: bodyData, connection: connection)
+            }
+        } else if method == "POST" && path == "/ios-files-clear-trash" {
+            readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
+                self.handleClearIOSTrash(bodyData: bodyData, connection: connection)
+            }
+        } else if method == "POST" && path == "/ios-files-clear-recents" {
+            readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
+                self.handleClearIOSRecentsAndBroken(bodyData: bodyData, connection: connection)
             }
         } else if method == "POST" && path == "/ios-files-to-photos" {
             readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
@@ -1035,44 +1054,110 @@ final class WiFiTransferServer: ObservableObject {
         })
     }
 
-    // MARK: - Quản lý File trong thư mục Tệp (Files) của iOS (hỗ trợ chọn thư mục iOS Files bất kỳ qua Security-Scoped Bookmark)
+    // MARK: - Quản lý File trong ứng dụng Tệp (Files) của iOS (Hỗ trợ nhiều thư mục Security-Scoped Bookmarks, .Trash, File lỗi/không tồn tại & NSFileCoordinator)
 
-    private static let iosFilesFolderBookmarkKey = "wifiIOSFilesFolderBookmarkData"
+    private static let legacyIOSFilesFolderBookmarkKey = "wifiIOSFilesFolderBookmarkData"
+    private static let iosFilesFoldersListKey = "wifiIOSFilesFoldersListData"
+    static let defaultIPAFolderID = "__default_ipa__"
 
-    /// Tên thư mục iOS Files đang được gắn cho mục Quản lý File trên Web
-    static var selectedIOSFilesFolderDisplayName: String {
-        if let url = resolveBookmarkedIOSFolderURL() {
-            return url.lastPathComponent
+    /// Tự động chuyển đổi bookmark cũ (1 thư mục) sang danh sách nhiều thư mục nếu có
+    private static func migrateLegacyBookmarkIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard defaults.data(forKey: iosFilesFoldersListKey) == nil,
+              let legacyData = defaults.data(forKey: legacyIOSFilesFolderBookmarkKey) else {
+            return
         }
-        return "Mặc định (Thư mục Tệp App & data/ipa)"
+        var isStale = false
+        let name: String
+        if let url = try? URL(resolvingBookmarkData: legacyData, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) {
+            name = url.lastPathComponent
+        } else {
+            name = "Thư mục Tệp iOS"
+        }
+        let entry = IOSFilesBookmarkEntry(id: UUID().uuidString, name: name, bookmarkData: legacyData)
+        if let encoded = try? JSONEncoder().encode([entry]) {
+            defaults.set(encoded, forKey: iosFilesFoldersListKey)
+        }
+        defaults.removeObject(forKey: legacyIOSFilesFolderBookmarkKey)
+    }
+
+    /// Danh sách các thư mục ứng dụng Tệp (Files) iOS đã được người dùng cấp quyền
+    static func loadCustomIOSFilesFolders() -> [IOSFilesBookmarkEntry] {
+        migrateLegacyBookmarkIfNeeded()
+        guard let data = UserDefaults.standard.data(forKey: iosFilesFoldersListKey),
+              let list = try? JSONDecoder().decode([IOSFilesBookmarkEntry].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    private static func saveCustomIOSFilesFolders(_ entries: [IOSFilesBookmarkEntry]) {
+        if let encoded = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(encoded, forKey: iosFilesFoldersListKey)
+        }
+    }
+
+    /// Tên hiển thị tóm tắt các thư mục iOS Files đang gắn
+    static var selectedIOSFilesFolderDisplayName: String {
+        let folders = loadCustomIOSFilesFolders()
+        if folders.isEmpty {
+            return "Chưa gắn thư mục Tệp iOS (chỉ có data/ipa)"
+        }
+        if folders.count == 1 {
+            return folders[0].name
+        }
+        return "\(folders.count) thư mục: " + folders.map(\.name).joined(separator: ", ")
     }
 
     static var hasCustomIOSFilesFolder: Bool {
-        UserDefaults.standard.data(forKey: iosFilesFolderBookmarkKey) != nil
+        !loadCustomIOSFilesFolders().isEmpty
     }
 
-    /// Lưu quyền truy cập bền vững (Security-Scoped Bookmark) cho thư mục người dùng chọn từ ứng dụng Tệp (Files) iOS
+    /// Thêm (hoặc cập nhật) một thư mục từ ứng dụng Tệp (Files) iOS vào danh sách quản lý
     @discardableResult
     static func saveCustomIOSFilesFolder(url: URL) -> Bool {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
-        if let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
-            UserDefaults.standard.set(bookmark, forKey: iosFilesFolderBookmarkKey)
-            return true
+        guard let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) else {
+            return false
         }
-        return false
+        var list = loadCustomIOSFilesFolders()
+        let stdPath = url.standardizedFileURL.path
+        let folderName = url.lastPathComponent.isEmpty ? "Thư mục Tệp iOS" : url.lastPathComponent
+
+        // Nếu đã có thư mục trùng đường dẫn thì cập nhật lại bookmark thay vì tạo trùng
+        if let existingIdx = list.firstIndex(where: { entry in
+            var stale = false
+            if let existingURL = try? URL(resolvingBookmarkData: entry.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
+                return existingURL.standardizedFileURL.path == stdPath
+            }
+            return false
+        }) {
+            list[existingIdx].name = folderName
+            list[existingIdx].bookmarkData = bookmark
+        } else {
+            list.append(IOSFilesBookmarkEntry(id: UUID().uuidString, name: folderName, bookmarkData: bookmark))
+        }
+        saveCustomIOSFilesFolders(list)
+        return true
+    }
+
+    static func removeCustomIOSFilesFolder(id: String) {
+        var list = loadCustomIOSFilesFolders()
+        list.removeAll { $0.id == id }
+        saveCustomIOSFilesFolders(list)
     }
 
     static func clearCustomIOSFilesFolder() {
-        UserDefaults.standard.removeObject(forKey: iosFilesFolderBookmarkKey)
+        UserDefaults.standard.removeObject(forKey: iosFilesFoldersListKey)
+        UserDefaults.standard.removeObject(forKey: legacyIOSFilesFolderBookmarkKey)
     }
 
-    private static func resolveBookmarkedIOSFolderURL() -> URL? {
-        guard let data = UserDefaults.standard.data(forKey: iosFilesFolderBookmarkKey) else { return nil }
+    private static func resolveBookmarkEntry(_ entry: IOSFilesBookmarkEntry) -> URL? {
         var isStale = false
-        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+        guard let url = try? URL(resolvingBookmarkData: entry.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) else {
             return nil
         }
         if isStale {
@@ -1081,33 +1166,94 @@ final class WiFiTransferServer: ObservableObject {
         return url
     }
 
-    private var documentsRootURL: URL {
+    private var defaultIPADirectoryURL: URL {
         dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true)
     }
 
-    /// Thực thi tác vụ đọc/xóa an toàn trên thư mục iOS Files đang hoạt động (tự động start/stop Security-Scoped Resource)
-    private func withActiveIOSFilesRoot<T>(_ body: (URL, Bool) -> T) -> T {
-        if let customURL = Self.resolveBookmarkedIOSFolderURL() {
-            let accessed = customURL.startAccessingSecurityScopedResource()
-            defer {
-                if accessed { customURL.stopAccessingSecurityScopedResource() }
-            }
-            return body(customURL.standardizedFileURL, true)
+    /// Thực thi tác vụ an toàn trên một thư mục nguồn cụ thể theo `folderId`
+    private func withIOSFilesRoot<T>(folderId: String, _ body: (URL, String, Bool) -> T) -> T? {
+        if folderId == Self.defaultIPAFolderID || folderId.isEmpty {
+            let ipaDir = defaultIPADirectoryURL.standardizedFileURL
+            return body(ipaDir, "data/ipa (TrollStore)", false)
         }
-        return body(documentsRootURL.standardizedFileURL, false)
+        let entries = Self.loadCustomIOSFilesFolders()
+        guard let entry = entries.first(where: { $0.id == folderId }),
+              let customURL = Self.resolveBookmarkEntry(entry) else {
+            return nil
+        }
+        let accessed = customURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { customURL.stopAccessingSecurityScopedResource() }
+        }
+        return body(customURL.standardizedFileURL, entry.name, true)
     }
 
-    private func resolveSafeDocumentsURL(relativePath: String, in root: URL) -> URL? {
+    /// Kiểm tra đường dẫn tương đối an toàn (hỗ trợ cả file thường lẫn symlink hỏng không còn đích)
+    private func resolveSafeDocumentsURL(relativePath: String, in root: URL, allowBrokenSymlink: Bool = false) -> URL? {
         let cleaned = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !cleaned.isEmpty, !cleaned.contains("..") else { return nil }
         let baseStd = root.standardizedFileURL
         let candidate = baseStd.appendingPathComponent(cleaned).standardizedFileURL
-        guard candidate.path.hasPrefix(baseStd.path) else { return nil }
-        guard FileManager.default.fileExists(atPath: candidate.path) else { return nil }
-        return candidate
+        guard candidate.path.hasPrefix(baseStd.path + "/") || candidate.path == baseStd.path else { return nil }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: candidate.path) {
+            return candidate
+        }
+        if allowBrokenSymlink, (try? fm.attributesOfItem(atPath: candidate.path)) != nil {
+            return candidate
+        }
+        return nil
     }
 
-    private func classifyFileCategory(ext: String) -> String {
+    /// Xóa tệp chuẩn qua NSFileCoordinator (.forDeleting) để đồng bộ ngay với iOS Files (FileProvider) và tránh tạo mục "bóng ma" trong Gần đây
+    private func coordinatedRemoveItem(at url: URL) -> Bool {
+        let fm = FileManager.default
+        var coordError: NSError?
+        var removed = false
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { targetURL in
+            if (try? fm.removeItem(at: targetURL)) != nil {
+                removed = true
+            }
+        }
+        if !removed {
+            // Fallback xóa trực tiếp (ví dụ symlink hỏng mà coordinator bỏ qua)
+            if (try? fm.removeItem(at: url)) != nil {
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    /// Dọn chỉ mục Spotlight/Recents của app và các file/thư mục rác cũ còn sót trong Documents/ (tuyệt đối không chạm vào .vault_data)
+    static func clearAppRecentsAndLegacyDocuments() -> Int {
+        CSSearchableIndex.default().deleteAllSearchableItems(completionHandler: nil)
+        let fm = FileManager.default
+        guard let docsURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return 0
+        }
+        var cleaned = 0
+        if let contents = try? fm.contentsOfDirectory(at: docsURL, includingPropertiesForKeys: nil, options: []) {
+            for item in contents {
+                // Chỉ dọn các tệp rác/thư mục sót trong Documents cũ (vì toàn bộ dữ liệu mật đã nằm ở Library/Application Support/.vault_data)
+                if item.lastPathComponent == "data" {
+                    // Chỉ xóa nếu thư mục data cũ đã trống hoàn toàn
+                    let sub = (try? fm.contentsOfDirectory(atPath: item.path)) ?? []
+                    if sub.isEmpty, (try? fm.removeItem(at: item)) != nil {
+                        cleaned += 1
+                    }
+                    continue
+                }
+                if (try? fm.removeItem(at: item)) != nil {
+                    cleaned += 1
+                }
+            }
+        }
+        return cleaned
+    }
+
+    private func classifyFileCategory(ext: String, inTrash: Bool) -> String {
+        if inTrash { return "trash" }
         let lower = ext.lowercased()
         let docExts: Set<String> = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "csv"]
         let textExts: Set<String> = ["txt", "md", "json", "xml", "html", "htm", "css", "js", "swift", "py", "log", "ini", "yaml", "yml"]
@@ -1119,75 +1265,175 @@ final class WiFiTransferServer: ObservableObject {
         return "other"
     }
 
-    private func handleScanIOSFiles(connection: NWConnection) {
-        let dataRootPath = dataDirectoryURL.standardizedFileURL.path
-        let ipaDirPath = dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true).standardizedFileURL.path
+    private struct ScannedIOSFile {
+        let folderId: String
+        let folderName: String
+        let relPath: String
+        let fullPath: String
+        let name: String
+        let ext: String
+        let category: String
+        let size: Int64
+        let date: Date
+        let inTrash: Bool
+        let isBroken: Bool
+    }
+
+    private func scanDirectoryForIOSFiles(root: URL, folderId: String, folderName: String) -> [ScannedIOSFile] {
         let fm = FileManager.default
+        var collected: [ScannedIOSFile] = []
 
-        let (folderName, results): (String, [(rel: String, name: String, ext: String, category: String, size: Int64, date: Date)]) = withActiveIOSFilesRoot { root, isCustom in
-            var collected: [(rel: String, name: String, ext: String, category: String, size: Int64, date: Date)] = []
+        // Không dùng .skipsHiddenFiles để có thể phát hiện thư mục .Trash / .Trashes và tệp placeholder .icloud
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey,
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+            .fileSizeKey,
+            .contentModificationDateKey,
+            .creationDateKey
+        ]
 
-            if let enumerator = fm.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey],
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-            ) {
-                for case let fileURL as URL in enumerator {
-                    let stdPath = fileURL.standardizedFileURL.path
-                    let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey])
-
-                    // Nếu dùng thư mục mặc định của App: chỉ bỏ qua Album bí mật trong `data/` (giữ nguyên `data/ipa` và mọi tệp ngoài `data/`).
-                    // Nếu người dùng đã chọn thư mục Tệp iOS riêng (VD: Tải về / Trên iPhone): quét TẤT CẢ mọi tệp bên trong!
-                    if !isCustom {
-                        if vals?.isDirectory == true {
-                            if stdPath.hasPrefix(dataRootPath + "/") && stdPath != ipaDirPath && !stdPath.hasPrefix(ipaDirPath + "/") {
-                                enumerator.skipDescendants()
-                            }
-                            continue
-                        }
-                        if stdPath.hasPrefix(dataRootPath + "/") && !stdPath.hasPrefix(ipaDirPath + "/") {
-                            continue
-                        }
-                    } else if vals?.isDirectory == true {
-                        continue
-                    }
-
-                    guard vals?.isRegularFile == true else { continue }
-                    let name = fileURL.lastPathComponent
-                    if name.hasPrefix(".") { continue }
-
-                    let rel = stdPath.hasPrefix(root.path)
-                        ? String(stdPath.dropFirst(root.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        : name
-                    let ext = fileURL.pathExtension.lowercased()
-                    let category = classifyFileCategory(ext: ext)
-                    let size = Int64(vals?.fileSize ?? 0)
-                    let date = vals?.contentModificationDate ?? vals?.creationDate ?? Date.distantPast
-                    collected.append((rel, name, ext, category, size, date))
-                }
-            }
-            collected.sort { $0.date > $1.date }
-            let label = isCustom ? root.lastPathComponent : "Thư mục Tệp App & data/ipa"
-            return (label, collected)
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: keys,
+            options: [.skipsPackageDescendants]
+        ) else {
+            return collected
         }
 
+        for case let fileURL as URL in enumerator {
+            let stdPath = fileURL.standardizedFileURL.path
+            let name = fileURL.lastPathComponent
+            let pathComponents = fileURL.pathComponents
+            let inTrash = pathComponents.contains(where: { $0 == ".Trash" || $0 == ".Trashes" || $0.lowercased() == "recently deleted" })
+
+            // Bỏ qua các file hệ thống ẩn không liên quan (trừ .Trash/.Trashes và .icloud)
+            if name.hasPrefix(".") && !inTrash && !name.lowercased().hasSuffix(".icloud") {
+                if name != ".Trash" && name != ".Trashes" {
+                    let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    if isDir { enumerator.skipDescendants() }
+                    continue
+                }
+            }
+
+            let vals = try? fileURL.resourceValues(forKeys: Set(keys))
+            if vals?.isDirectory == true {
+                continue
+            }
+
+            let isSymlink = vals?.isSymbolicLink == true
+            let existsTarget = fm.fileExists(atPath: stdPath)
+            let isIcloudStub = name.lowercased().hasSuffix(".icloud")
+            let size = Int64(vals?.fileSize ?? 0)
+            let isBroken = (isSymlink && !existsTarget) || isIcloudStub || (size == 0 && !existsTarget)
+
+            guard vals?.isRegularFile == true || isSymlink || isBroken else { continue }
+
+            let rel = stdPath.hasPrefix(root.path)
+                ? String(stdPath.dropFirst(root.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                : name
+            let ext = fileURL.pathExtension.lowercased()
+            let category = classifyFileCategory(ext: ext, inTrash: inTrash)
+            let date = vals?.contentModificationDate ?? vals?.creationDate ?? Date.distantPast
+
+            collected.append(
+                ScannedIOSFile(
+                    folderId: folderId,
+                    folderName: folderName,
+                    relPath: rel,
+                    fullPath: stdPath,
+                    name: name,
+                    ext: ext,
+                    category: category,
+                    size: size,
+                    date: date,
+                    inTrash: inTrash,
+                    isBroken: isBroken
+                )
+            )
+        }
+        return collected
+    }
+
+    private func handleScanIOSFiles(folderId: String, connection: NWConnection) {
+        let customEntries = Self.loadCustomIOSFilesFolders()
+        var foldersJSON: [[String: Any]] = []
+        var allScanned: [ScannedIOSFile] = []
+
+        // 1. Quét tất cả thư mục ứng dụng Tệp (Files) iOS đã được gắn quyền
+        for entry in customEntries {
+            guard let url = Self.resolveBookmarkEntry(entry) else { continue }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            let stdRoot = url.standardizedFileURL
+            foldersJSON.append([
+                "id": entry.id,
+                "name": entry.name,
+                "path": stdRoot.path,
+                "isCustom": true
+            ])
+            if folderId == "all" || folderId == entry.id {
+                allScanned.append(contentsOf: scanDirectoryForIOSFiles(root: stdRoot, folderId: entry.id, folderName: entry.name))
+            }
+        }
+
+        // 2. Luôn bổ sung nguồn data/ipa (TrollStore) như một mục chọn riêng
+        let ipaRoot = defaultIPADirectoryURL.standardizedFileURL
+        foldersJSON.append([
+            "id": Self.defaultIPAFolderID,
+            "name": "data/ipa (TrollStore)",
+            "path": ipaRoot.path,
+            "isCustom": false
+        ])
+        if folderId == Self.defaultIPAFolderID || (folderId == "all" && customEntries.isEmpty) || folderId == "all" {
+            allScanned.append(contentsOf: scanDirectoryForIOSFiles(root: ipaRoot, folderId: Self.defaultIPAFolderID, folderName: "data/ipa (TrollStore)"))
+        }
+
+        allScanned.sort { $0.date > $1.date }
+
         let iso = ISO8601DateFormatter()
-        let jsonList: [[String: Any]] = results.map { item in
+        let jsonList: [[String: Any]] = allScanned.map { item in
             [
-                "path": item.rel,
+                "id": "\(item.folderId)::\(item.relPath)",
+                "folderId": item.folderId,
+                "folderName": item.folderName,
+                "path": item.relPath,
+                "fullPath": item.fullPath,
                 "name": item.name,
                 "ext": item.ext.isEmpty ? "FILE" : item.ext.uppercased(),
                 "category": item.category,
                 "size": item.size,
-                "date": iso.string(from: item.date)
+                "date": iso.string(from: item.date),
+                "inTrash": item.inTrash,
+                "isBroken": item.isBroken
             ]
         }
-        let body = (try? JSONSerialization.data(withJSONObject: ["folder": folderName, "files": jsonList])) ?? Data("{\"files\":[]}".utf8)
+
+        let activeLabel: String
+        if folderId == "all" {
+            activeLabel = customEntries.isEmpty
+                ? "Chưa gắn thư mục Tệp iOS (đang hiện data/ipa)"
+                : "Tất cả (\(customEntries.count) thư mục Tệp iOS + data/ipa)"
+        } else if folderId == Self.defaultIPAFolderID {
+            activeLabel = "data/ipa (TrollStore)"
+        } else {
+            activeLabel = customEntries.first(where: { $0.id == folderId })?.name ?? "Thư mục Tệp iOS"
+        }
+
+        let payload: [String: Any] = [
+            "folder": activeLabel,
+            "hasCustomFolders": !customEntries.isEmpty,
+            "folders": foldersJSON,
+            "files": jsonList
+        ]
+        let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"files\":[]}".utf8)
         sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: body)
     }
 
-    private func handleServeIOSFileThumb(relativePath: String, connection: NWConnection) {
-        let jpegData: Data? = withActiveIOSFilesRoot { root, _ in
+    private func handleServeIOSFileThumb(folderId: String, relativePath: String, connection: NWConnection) {
+        let jpegData: Data? = withIOSFilesRoot(folderId: folderId) { root, _, _ in
             guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath, in: root) else {
                 return nil
             }
@@ -1214,7 +1460,7 @@ final class WiFiTransferServer: ObservableObject {
                 }
             }
             return nil
-        }
+        } ?? nil
 
         if let jpegData {
             sendResponse(
@@ -1229,8 +1475,8 @@ final class WiFiTransferServer: ObservableObject {
         }
     }
 
-    private func handleServeIOSFile(relativePath: String, asAttachment: Bool, connection: NWConnection) {
-        let result: (data: Data, mime: String, filename: String)? = withActiveIOSFilesRoot { root, _ in
+    private func handleServeIOSFile(folderId: String, relativePath: String, asAttachment: Bool, connection: NWConnection) {
+        let result: (data: Data, mime: String, filename: String)? = withIOSFilesRoot(folderId: folderId) { root, _, _ in
             guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath, in: root),
                   let data = try? Data(contentsOf: fileURL) else {
                 return nil
@@ -1249,7 +1495,7 @@ final class WiFiTransferServer: ObservableObject {
             default: mime = "application/octet-stream"
             }
             return (data, mime, fileURL.lastPathComponent)
-        }
+        } ?? nil
 
         guard let result else {
             sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
@@ -1268,57 +1514,176 @@ final class WiFiTransferServer: ObservableObject {
         })
     }
 
-    private func handleDeleteIOSFiles(bodyData: Data, connection: NWConnection) {
-        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
-        let paths = (obj?["paths"] as? [String]) ?? []
-        let fm = FileManager.default
-
-        let deleted: Int = withActiveIOSFilesRoot { root, _ in
-            var count = 0
-            for rel in paths {
-                if let fileURL = resolveSafeDocumentsURL(relativePath: rel, in: root) {
-                    if (try? fm.removeItem(at: fileURL)) != nil {
-                        count += 1
-                    }
+    /// Tách danh sách item (folderId, relPath) từ payload JSON (hỗ trợ cả `items: [{folderId, path}]` lẫn `paths: [...]` cũ)
+    private func parseIOSFileTargets(from bodyData: Data) -> [(folderId: String, path: String)] {
+        guard let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] else {
+            return []
+        }
+        var results: [(folderId: String, path: String)] = []
+        if let items = obj["items"] as? [[String: Any]] {
+            for item in items {
+                let fid = (item["folderId"] as? String) ?? Self.defaultIPAFolderID
+                if let p = item["path"] as? String, !p.isEmpty {
+                    results.append((folderId: fid, path: p))
                 }
             }
-            return count
+        } else if let paths = obj["paths"] as? [String] {
+            for raw in paths {
+                if let sepRange = raw.range(of: "::") {
+                    let fid = String(raw[..<sepRange.lowerBound])
+                    let rel = String(raw[sepRange.upperBound...])
+                    results.append((folderId: fid, path: rel))
+                } else {
+                    results.append((folderId: Self.defaultIPAFolderID, path: raw))
+                }
+            }
+        }
+        return results
+    }
+
+    private func handleDeleteIOSFiles(bodyData: Data, connection: NWConnection) {
+        let targets = parseIOSFileTargets(from: bodyData)
+        let grouped = Dictionary(grouping: targets, by: { $0.folderId })
+
+        var deleted = 0
+        var failed = 0
+
+        for (fid, groupItems) in grouped {
+            let countPair: (Int, Int) = withIOSFilesRoot(folderId: fid) { root, _, _ in
+                var okCount = 0
+                var failCount = 0
+                for item in groupItems {
+                    if let fileURL = resolveSafeDocumentsURL(relativePath: item.path, in: root, allowBrokenSymlink: true) {
+                        if coordinatedRemoveItem(at: fileURL) {
+                            okCount += 1
+                        } else {
+                            failCount += 1
+                        }
+                    } else {
+                        failCount += 1
+                    }
+                }
+                return (okCount, failCount)
+            } ?? (0, groupItems.count)
+            deleted += countPair.0
+            failed += countPair.1
         }
 
         Task { @MainActor in
             DataManager.shared.reloadData()
-            self.receivedLog.insert("🗑 Đã xóa \(deleted) file trong Quản lý File iOS", at: 0)
+            self.receivedLog.insert("🗑 Đã xóa vĩnh viễn \(deleted) tệp trong Quản lý File iOS", at: 0)
         }
-        let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "deleted": deleted])) ?? Data("{\"ok\":true}".utf8)
+        let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "deleted": deleted, "failed": failed])) ?? Data("{\"ok\":true}".utf8)
+        sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+    }
+
+    /// Dọn sạch toàn bộ tệp nằm trong thư mục `.Trash` / `.Trashes` của các thư mục iOS Files đã gắn quyền
+    private func handleClearIOSTrash(bodyData: Data, connection: NWConnection) {
+        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+        let requestedFolderId = (obj?["folderId"] as? String) ?? "all"
+        let customEntries = Self.loadCustomIOSFilesFolders()
+        var deletedCount = 0
+
+        for entry in customEntries {
+            if requestedFolderId != "all" && requestedFolderId != entry.id { continue }
+            guard let url = Self.resolveBookmarkEntry(entry) else { continue }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            let stdRoot = url.standardizedFileURL
+            let scanned = scanDirectoryForIOSFiles(root: stdRoot, folderId: entry.id, folderName: entry.name)
+            for item in scanned where item.inTrash {
+                if let fileURL = resolveSafeDocumentsURL(relativePath: item.relPath, in: stdRoot, allowBrokenSymlink: true) {
+                    if coordinatedRemoveItem(at: fileURL) {
+                        deletedCount += 1
+                    }
+                }
+            }
+        }
+
+        Task { @MainActor in
+            self.receivedLog.insert("🗑 Đã dọn \(deletedCount) tệp trong Thùng rác (.Trash) của thư mục Tệp iOS", at: 0)
+        }
+        let payload: [String: Any] = [
+            "ok": true,
+            "deleted": deletedCount,
+            "message": deletedCount > 0
+                ? "Đã xóa vĩnh viễn \(deletedCount) tệp trong thùng rác (.Trash) của các thư mục đã gắn."
+                : "Không tìm thấy tệp nào trong .Trash của các thư mục đã gắn. (Lưu ý: Mục 'Đã xóa gần đây' cấp hệ thống của ứng dụng Tệp iOS cần mở app Tệp để bấm 'Xóa tất cả' do giới hạn bảo mật iOS.)"
+        ]
+        let json = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":true}".utf8)
+        sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+    }
+
+    /// Xóa chỉ mục Gần đây (Spotlight/Recents), dọn tệp sót trong Documents cũ và xóa các symlink hỏng / file không tồn tại đích trong thư mục đã gắn
+    private func handleClearIOSRecentsAndBroken(bodyData: Data, connection: NWConnection) {
+        let appCleaned = Self.clearAppRecentsAndLegacyDocuments()
+        let customEntries = Self.loadCustomIOSFilesFolders()
+        var brokenDeleted = 0
+
+        for entry in customEntries {
+            guard let url = Self.resolveBookmarkEntry(entry) else { continue }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            let stdRoot = url.standardizedFileURL
+            let scanned = scanDirectoryForIOSFiles(root: stdRoot, folderId: entry.id, folderName: entry.name)
+            for item in scanned where item.isBroken {
+                if let fileURL = resolveSafeDocumentsURL(relativePath: item.relPath, in: stdRoot, allowBrokenSymlink: true) {
+                    if coordinatedRemoveItem(at: fileURL) {
+                        brokenDeleted += 1
+                    }
+                }
+            }
+        }
+
+        let total = appCleaned + brokenDeleted
+        Task { @MainActor in
+            self.receivedLog.insert("🧹 Đã dọn chỉ mục Gần đây & \(total) tệp lỗi/sót", at: 0)
+        }
+        let payload: [String: Any] = [
+            "ok": true,
+            "deleted": total,
+            "brokenDeleted": brokenDeleted,
+            "appCleaned": appCleaned,
+            "message": "Đã làm sạch chỉ mục Gần đây (CoreSpotlight), dọn \(appCleaned) tệp sót cũ và xóa \(brokenDeleted) tệp lỗi/không tồn tại trong các thư mục đã gắn."
+        ]
+        let json = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":true}".utf8)
         sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
     }
 
     private func handleSaveIOSFilesToPhotos(bodyData: Data, connection: NWConnection) {
-        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
-        let paths = (obj?["paths"] as? [String]) ?? []
+        let targets = parseIOSFileTargets(from: bodyData)
+        let grouped = Dictionary(grouping: targets, by: { $0.folderId })
         let fm = FileManager.default
 
         // Sao chép tạm sang temp directory trước khi đóng security-scoped access để PHPhotoLibrary đọc chắc chắn 100%
-        let tempEntries: [(url: URL, isVideo: Bool)] = withActiveIOSFilesRoot { root, _ in
-            var list: [(URL, Bool)] = []
-            for rel in paths {
-                guard let fileURL = resolveSafeDocumentsURL(relativePath: rel, in: root) else { continue }
-                let ext = fileURL.pathExtension.lowercased()
-                let isVid: Bool
-                if imageExtensions.contains(ext) {
-                    isVid = false
-                } else if videoExtensions.contains(ext) {
-                    isVid = true
-                } else {
-                    continue
+        var tempEntries: [(url: URL, isVideo: Bool)] = []
+        for (fid, groupItems) in grouped {
+            let copied: [(url: URL, isVideo: Bool)] = withIOSFilesRoot(folderId: fid) { root, _, _ in
+                var list: [(url: URL, isVideo: Bool)] = []
+                for item in groupItems {
+                    guard let fileURL = resolveSafeDocumentsURL(relativePath: item.path, in: root) else { continue }
+                    let ext = fileURL.pathExtension.lowercased()
+                    let isVid: Bool
+                    if imageExtensions.contains(ext) {
+                        isVid = false
+                    } else if videoExtensions.contains(ext) {
+                        isVid = true
+                    } else {
+                        continue
+                    }
+                    let tmpURL = fm.temporaryDirectory.appendingPathComponent("ios_to_photos_\(UUID().uuidString).\(ext)")
+                    try? fm.removeItem(at: tmpURL)
+                    if (try? fm.copyItem(at: fileURL, to: tmpURL)) != nil {
+                        list.append((url: tmpURL, isVideo: isVid))
+                    }
                 }
-                let tmpURL = fm.temporaryDirectory.appendingPathComponent("ios_to_photos_\(UUID().uuidString).\(ext)")
-                try? fm.removeItem(at: tmpURL)
-                if (try? fm.copyItem(at: fileURL, to: tmpURL)) != nil {
-                    list.append((tmpURL, isVid))
-                }
-            }
-            return list
+                return list
+            } ?? []
+            tempEntries.append(contentsOf: copied)
         }
 
         guard !tempEntries.isEmpty else {
@@ -1531,12 +1896,25 @@ final class WiFiTransferServer: ObservableObject {
             <div class="card">
               <div class="toolbar">
                 <div>
-                  <h2 style="margin:0 0 4px;font-size:18px;">Quản lý File (Thư mục Tệp trên iOS)</h2>
-                  <p class="sub" style="margin:0;">Quét toàn bộ tệp trong thư mục Files của ứng dụng, lọc theo định dạng, xóa hoặc chuyển ảnh/video vào Bộ sưu tập iOS.</p>
+                  <h2 style="margin:0 0 4px;font-size:18px;">Quản lý File (Các thư mục ứng dụng Tệp trên iOS)</h2>
+                  <p class="sub" style="margin:0;">Quét các thư mục Tệp (Files) iOS đã gắn quyền, xem đường dẫn thực tế, lọc định dạng, dọn Thùng rác (.Trash), dọn mục lỗi/Gần đây, xóa nhiều tệp hoặc chuyển ảnh/video vào Bộ sưu tập iOS.</p>
                 </div>
                 <div class="toolbar-actions">
                   <button onclick="scanIOSFiles()">🔍 Quét File iOS</button>
+                  <button class="danger" onclick="clearIOSTrash()">🗑 Dọn Thùng rác (.Trash)</button>
+                  <button class="secondary" onclick="clearIOSRecents()">🧹 Dọn Gần đây & File lỗi</button>
                 </div>
+              </div>
+
+              <div id="iosFolderHint" style="display:none;background:#172554;border:1px solid #3b82f6;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:#bfdbfe;">
+                💡 <strong>Chưa gắn thư mục từ ứng dụng Tệp (Files) iOS:</strong> Trên iPhone, trong màn hình <em>Chuyển qua Wi-Fi</em> → bấm <strong>"Thêm thư mục từ ứng dụng Tệp (Files)..."</strong> để cấp quyền cho thư mục <em>Trên iPhone của tôi</em>, <em>Tải về (Downloads)</em> hoặc <em>iCloud Drive</em>, sau đó bấm <strong>Quét File iOS</strong> lại.
+              </div>
+
+              <div class="row" style="margin-bottom:12px;">
+                <select id="iosFolderSelect" onchange="scanIOSFiles()" style="max-width:340px;">
+                  <option value="all">📂 Tất cả thư mục Tệp iOS đã gắn</option>
+                </select>
+                <input id="iosSearchInput" type="text" placeholder="Tìm theo tên tệp hoặc đường dẫn trên iOS..." oninput="renderIOSFiles()" />
               </div>
 
               <div class="row" id="iosFilterBar" style="margin-bottom:12px;">
@@ -1547,6 +1925,8 @@ final class WiFiTransferServer: ObservableObject {
                 <button class="secondary" id="flt_text" onclick="setIOSFilter('text')">Text File (0)</button>
                 <button class="secondary" id="flt_ipa" onclick="setIOSFilter('ipa')">IPA File (0)</button>
                 <button class="secondary" id="flt_other" onclick="setIOSFilter('other')">Khác (0)</button>
+                <button class="secondary" id="flt_trash" onclick="setIOSFilter('trash')">🗑 Đã xóa (.Trash) (0)</button>
+                <button class="secondary" id="flt_broken" onclick="setIOSFilter('broken')">⚠️ Lỗi / Không tồn tại (0)</button>
               </div>
 
               <div class="toolbar" style="margin-bottom:12px;">
@@ -1897,33 +2277,69 @@ final class WiFiTransferServer: ObservableObject {
               }
             }
 
-            // MARK: Quản lý File iOS (Quét, Lọc, Thumbnail, Xóa, Chuyển Ảnh/Video vào Bộ sưu tập iOS)
+            // MARK: Quản lý File iOS (Quét nhiều thư mục Tệp iOS, Đường dẫn, Lọc, .Trash, File lỗi, Xóa nhiều, Chuyển vào Bộ sưu tập iOS)
             let iosAllFiles = [];
             let iosCurrentFilter = 'all';
-            let iosSelectedPaths = new Set();
+            let iosSelectedIds = new Set();
+
+            function escapeHTML(str) {
+              return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+            }
 
             async function scanIOSFiles() {
               const st = document.getElementById('iosFileStatus');
-              st.textContent = 'Đang quét thư mục Tệp trên iOS...';
+              const folderSel = document.getElementById('iosFolderSelect');
+              const chosenFolderId = folderSel ? folderSel.value : 'all';
+              st.textContent = 'Đang quét các thư mục Tệp trên iOS...';
               try {
-                const res = await fetch('/ios-files');
+                const res = await fetch('/ios-files?folderId=' + encodeURIComponent(chosenFolderId));
                 const data = await res.json();
                 iosAllFiles = data.files || [];
                 const folderName = data.folder || 'Thư mục Tệp iOS';
-                iosSelectedPaths.clear();
+
+                // Cập nhật dropdown chọn thư mục
+                if (folderSel && Array.isArray(data.folders)) {
+                  const prev = folderSel.value || 'all';
+                  folderSel.innerHTML = '<option value="all">📂 Tất cả thư mục Tệp iOS đã gắn</option>';
+                  for (const fd of data.folders) {
+                    const opt = document.createElement('option');
+                    opt.value = fd.id;
+                    opt.textContent = (fd.isCustom ? '📁 ' : '📦 ') + fd.name;
+                    folderSel.appendChild(opt);
+                  }
+                  if ([...folderSel.options].some(o => o.value === prev)) {
+                    folderSel.value = prev;
+                  }
+                }
+
+                const hint = document.getElementById('iosFolderHint');
+                if (hint) hint.style.display = data.hasCustomFolders ? 'none' : 'block';
+
+                iosSelectedIds.clear();
                 updateIOSFilterCounts();
                 renderIOSFiles();
-                st.textContent = `Thư mục: [${folderName}] — Đã quét ${iosAllFiles.length} tệp (mọi định dạng).`;
+                st.textContent = `Nguồn: [${folderName}] — Đã quét ${iosAllFiles.length} tệp.`;
               } catch (e) {
                 st.textContent = '✗ Lỗi khi quét thư mục Tệp trên iOS.';
               }
             }
 
             function updateIOSFilterCounts() {
-              const counts = { all: iosAllFiles.length, picture: 0, video: 0, doc: 0, text: 0, ipa: 0, other: 0 };
+              const counts = { all: iosAllFiles.length, picture: 0, video: 0, doc: 0, text: 0, ipa: 0, other: 0, trash: 0, broken: 0 };
               for (const f of iosAllFiles) {
-                if (counts[f.category] !== undefined) counts[f.category]++;
-                else counts.other++;
+                if (f.isBroken) counts.broken++;
+                if (f.inTrash || f.category === 'trash') {
+                  counts.trash++;
+                } else if (counts[f.category] !== undefined) {
+                  counts[f.category]++;
+                } else {
+                  counts.other++;
+                }
               }
               const labels = {
                 all: `All File (${counts.all})`,
@@ -1932,7 +2348,9 @@ final class WiFiTransferServer: ObservableObject {
                 doc: `Doc File (${counts.doc})`,
                 text: `Text File (${counts.text})`,
                 ipa: `IPA File (${counts.ipa})`,
-                other: `Khác (${counts.other})`
+                other: `Khác (${counts.other})`,
+                trash: `🗑 Đã xóa (.Trash) (${counts.trash})`,
+                broken: `⚠️ Lỗi / Không tồn tại (${counts.broken})`
               };
               for (const key of Object.keys(labels)) {
                 const btn = document.getElementById('flt_' + key);
@@ -1950,17 +2368,32 @@ final class WiFiTransferServer: ObservableObject {
             }
 
             function getFilteredIOSFiles() {
-              if (iosCurrentFilter === 'all') return iosAllFiles;
-              return iosAllFiles.filter(f => f.category === iosCurrentFilter);
+              const q = (document.getElementById('iosSearchInput')?.value || '').trim().toLowerCase();
+              return iosAllFiles.filter(f => {
+                if (iosCurrentFilter === 'trash' && !(f.inTrash || f.category === 'trash')) return false;
+                else if (iosCurrentFilter === 'broken' && !f.isBroken) return false;
+                else if (iosCurrentFilter !== 'all' && iosCurrentFilter !== 'trash' && iosCurrentFilter !== 'broken') {
+                  if (f.inTrash || f.category !== iosCurrentFilter) return false;
+                }
+                if (q) {
+                  const hay = `${f.name} ${f.path} ${f.fullPath} ${f.folderName}`.toLowerCase();
+                  if (!hay.includes(q)) return false;
+                }
+                return true;
+              });
+            }
+
+            function getIOSFileById(id) {
+              return iosAllFiles.find(f => f.id === id);
             }
 
             function updateIOSActionButtons() {
               const delBtn = document.getElementById('btnIOSDelete');
               const photoBtn = document.getElementById('btnIOSToPhotos');
-              const totalSel = iosSelectedPaths.size;
+              const totalSel = iosSelectedIds.size;
               let mediaCount = 0;
               for (const f of iosAllFiles) {
-                if (iosSelectedPaths.has(f.path) && (f.category === 'picture' || f.category === 'video')) {
+                if (iosSelectedIds.has(f.id) && (f.category === 'picture' || f.category === 'video') && !f.isBroken) {
                   mediaCount++;
                 }
               }
@@ -1970,23 +2403,34 @@ final class WiFiTransferServer: ObservableObject {
               photoBtn.disabled = mediaCount === 0;
             }
 
-            function toggleIOSSelect(path, checked) {
-              if (checked) iosSelectedPaths.add(path);
-              else iosSelectedPaths.delete(path);
+            function toggleIOSSelect(id, checked) {
+              if (checked) iosSelectedIds.add(id);
+              else iosSelectedIds.delete(id);
               updateIOSActionButtons();
-              const card = document.querySelector(`[data-ios-path="${CSS.escape(path)}"]`);
+              const card = document.querySelector(`[data-ios-id="${CSS.escape(id)}"]`);
               if (card) card.classList.toggle('selected', checked);
             }
 
             function selectAllIOSFiles() {
               const list = getFilteredIOSFiles();
-              list.forEach(f => iosSelectedPaths.add(f.path));
+              list.forEach(f => iosSelectedIds.add(f.id));
               renderIOSFiles();
             }
 
             function deselectAllIOSFiles() {
-              iosSelectedPaths.clear();
+              iosSelectedIds.clear();
               renderIOSFiles();
+            }
+
+            function copyIOSFilePath(fullPath) {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(fullPath).then(() => {
+                  const st = document.getElementById('iosFileStatus');
+                  st.textContent = `📋 Đã sao chép đường dẫn: ${fullPath}`;
+                });
+              } else {
+                prompt('Đường dẫn tệp trên iOS:', fullPath);
+              }
             }
 
             function renderIOSFiles() {
@@ -2003,105 +2447,188 @@ final class WiFiTransferServer: ObservableObject {
               empty.style.display = 'none';
 
               for (const f of list) {
-                const isSel = iosSelectedPaths.has(f.path);
-                const isMedia = (f.category === 'picture' || f.category === 'video');
+                const isSel = iosSelectedIds.has(f.id);
+                const isMedia = (f.category === 'picture' || f.category === 'video') && !f.isBroken;
                 const card = document.createElement('div');
                 card.className = 'item-card' + (isSel ? ' selected' : '');
-                card.dataset.iosPath = f.path;
+                card.dataset.iosId = f.id;
 
+                const encFolder = encodeURIComponent(f.folderId);
                 const encPath = encodeURIComponent(f.path);
+                const badges = [];
+                if (f.inTrash) badges.push('<span class="video-badge" style="top:8px;bottom:auto;right:8px;background:#ef4444;">TRASH</span>');
+                if (f.isBroken) badges.push('<span class="video-badge" style="bottom:8px;left:8px;right:auto;background:#f59e0b;color:#000;">LỖI/RỖNG</span>');
+
                 const thumbHTML = isMedia
-                  ? `<img loading="lazy" src="/ios-file-thumb?path=${encPath}" alt="" />` +
-                    (f.category === 'video' ? `<span class="video-badge">VIDEO</span>` : '')
-                  : `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#1e293b;color:#38bdf8;">
-                       <div style="font-size:26px;font-weight:800;letter-spacing:1px;">.${f.ext}</div>
-                       <div style="font-size:11px;color:#94a3b8;margin-top:4px;">${f.category.toUpperCase()}</div>
-                     </div>`;
+                  ? `<img loading="lazy" src="/ios-file-thumb?folderId=${encFolder}&path=${encPath}" alt="" />` +
+                    (f.category === 'video' ? `<span class="video-badge">VIDEO</span>` : '') + badges.join('')
+                  : `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#1e293b;color:${f.isBroken ? '#f59e0b' : (f.inTrash ? '#f87171' : '#38bdf8')};">
+                       <div style="font-size:24px;font-weight:800;letter-spacing:1px;">.${escapeHTML(f.ext)}</div>
+                       <div style="font-size:11px;color:#94a3b8;margin-top:4px;">${escapeHTML(f.inTrash ? 'THÙNG RÁC' : (f.isBroken ? 'KHÔNG TỒN TẠI' : f.category.toUpperCase()))}</div>
+                     </div>` + badges.join('');
 
-                const photoBtnHTML = isMedia
-                  ? `<button class="success" onclick="saveSingleIOSFileToPhotos('${f.path.replace(/'/g, "\\'")}')">→ Ảnh iOS</button>`
-                  : '';
+                const thumbDiv = document.createElement('div');
+                thumbDiv.className = 'thumb-wrap';
+                thumbDiv.innerHTML = thumbHTML;
+                thumbDiv.onclick = () => previewIOSFile(f);
 
-                card.innerHTML = `
-                  <div class="thumb-wrap" onclick="previewIOSFile('${f.path.replace(/'/g, "\\'")}', '${f.category}')">
-                    <input type="checkbox" class="check-box" ${isSel ? 'checked' : ''}
-                      onclick="event.stopPropagation(); toggleIOSSelect('${f.path.replace(/'/g, "\\'")}', this.checked)" />
-                    ${thumbHTML}
-                  </div>
-                  <div class="item-meta">
-                    <div class="item-name" title="${f.path}">${f.name}</div>
-                    <div class="item-sub">${formatSize(f.size)} • .${f.ext}</div>
-                    <div class="item-btns">
-                      <button class="secondary" onclick="window.location='/ios-file?path=${encPath}&download=1'">Tải</button>
-                      ${photoBtnHTML}
-                      <button class="danger" onclick="deleteSingleIOSFile('${f.path.replace(/'/g, "\\'")}')">Xóa</button>
-                    </div>
-                  </div>
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.className = 'check-box';
+                cb.checked = isSel;
+                cb.onclick = (ev) => {
+                  ev.stopPropagation();
+                  toggleIOSSelect(f.id, cb.checked);
+                };
+                thumbDiv.prepend(cb);
+
+                const metaDiv = document.createElement('div');
+                metaDiv.className = 'item-meta';
+                metaDiv.innerHTML = `
+                  <div class="item-name" title="${escapeHTML(f.fullPath)}">${escapeHTML(f.name)}</div>
+                  <div class="item-sub">${formatSize(f.size)} • .${escapeHTML(f.ext)}</div>
+                  <div class="item-sub" style="font-size:10px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHTML(f.fullPath)}">📁 ${escapeHTML(f.folderName)}/${escapeHTML(f.path)}</div>
                 `;
+
+                const btns = document.createElement('div');
+                btns.className = 'item-btns';
+
+                const btnPath = document.createElement('button');
+                btnPath.className = 'secondary';
+                btnPath.textContent = 'Đường dẫn';
+                btnPath.title = f.fullPath;
+                btnPath.onclick = () => copyIOSFilePath(f.fullPath);
+                btns.appendChild(btnPath);
+
+                if (isMedia) {
+                  const btnPhoto = document.createElement('button');
+                  btnPhoto.className = 'success';
+                  btnPhoto.textContent = '→ Ảnh';
+                  btnPhoto.onclick = () => saveSingleIOSFileToPhotos(f);
+                  btns.appendChild(btnPhoto);
+                } else if (!f.isBroken) {
+                  const btnDl = document.createElement('button');
+                  btnDl.className = 'secondary';
+                  btnDl.textContent = 'Tải';
+                  btnDl.onclick = () => { window.location = `/ios-file?folderId=${encFolder}&path=${encPath}&download=1`; };
+                  btns.appendChild(btnDl);
+                }
+
+                const btnDel = document.createElement('button');
+                btnDel.className = 'danger';
+                btnDel.textContent = 'Xóa';
+                btnDel.onclick = () => deleteSingleIOSFile(f);
+                btns.appendChild(btnDel);
+
+                metaDiv.appendChild(btns);
+                card.appendChild(thumbDiv);
+                card.appendChild(metaDiv);
                 grid.appendChild(card);
               }
             }
 
-            function previewIOSFile(path, category) {
-              const enc = encodeURIComponent(path);
-              if (category === 'picture') {
+            function previewIOSFile(f) {
+              if (f.isBroken) {
+                copyIOSFilePath(f.fullPath);
+                return;
+              }
+              const encF = encodeURIComponent(f.folderId);
+              const encP = encodeURIComponent(f.path);
+              if (f.category === 'picture') {
                 const modal = document.getElementById('previewModal');
-                document.getElementById('modalBody').innerHTML = `<img class="modal-content" src="/ios-file?path=${enc}" />`;
+                document.getElementById('modalBody').innerHTML = `<img class="modal-content" src="/ios-file?folderId=${encF}&path=${encP}" />`;
                 modal.classList.add('open');
-              } else if (category === 'video') {
+              } else if (f.category === 'video') {
                 const modal = document.getElementById('previewModal');
-                document.getElementById('modalBody').innerHTML = `<video class="modal-content" controls autoplay src="/ios-file?path=${enc}"></video>`;
+                document.getElementById('modalBody').innerHTML = `<video class="modal-content" controls autoplay src="/ios-file?folderId=${encF}&path=${encP}"></video>`;
                 modal.classList.add('open');
               } else {
-                window.open(`/ios-file?path=${enc}&download=1`, '_blank');
+                window.open(`/ios-file?folderId=${encF}&path=${encP}&download=1`, '_blank');
               }
             }
 
             async function deleteSelectedIOSFiles() {
-              const paths = Array.from(iosSelectedPaths);
-              if (!paths.length) return;
-              if (!confirm(`Xóa vĩnh viễn ${paths.length} tệp đã chọn khỏi thư mục Files trên iOS?`)) return;
-              await fetch('/ios-files-delete', {
+              const items = [];
+              for (const id of iosSelectedIds) {
+                const f = getIOSFileById(id);
+                if (f) items.push({ folderId: f.folderId, path: f.path });
+              }
+              if (!items.length) return;
+              if (!confirm(`Xóa vĩnh viễn ${items.length} tệp đã chọn khỏi thư mục Tệp trên iOS?`)) return;
+              const res = await fetch('/ios-files-delete', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ paths })
+                body: JSON.stringify({ items })
               });
+              const data = await res.json();
               await scanIOSFiles();
+              document.getElementById('iosFileStatus').textContent = `🗑 Đã xóa vĩnh viễn ${data.deleted || 0} tệp` + (data.failed ? ` (không thể xóa ${data.failed} tệp).` : '.');
             }
 
-            async function deleteSingleIOSFile(path) {
-              if (!confirm('Xóa tệp này khỏi thư mục Files trên iOS?')) return;
-              await fetch('/ios-files-delete', {
+            async function deleteSingleIOSFile(f) {
+              if (!confirm(`Xóa vĩnh viễn tệp:\n${f.fullPath}?`)) return;
+              const res = await fetch('/ios-files-delete', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ paths: [path] })
+                body: JSON.stringify({ items: [{ folderId: f.folderId, path: f.path }] })
               });
+              const data = await res.json();
               await scanIOSFiles();
+              document.getElementById('iosFileStatus').textContent = data.deleted ? `🗑 Đã xóa: ${f.name}` : `✗ Không thể xóa ${f.name} (kiểm tra quyền ghi của thư mục).`;
+            }
+
+            async function clearIOSTrash() {
+              if (!confirm('Dọn sạch vĩnh viễn toàn bộ tệp trong Thùng rác (.Trash) của các thư mục Tệp iOS đã gắn?')) return;
+              const folderId = document.getElementById('iosFolderSelect')?.value || 'all';
+              const st = document.getElementById('iosFileStatus');
+              st.textContent = 'Đang dọn Thùng rác (.Trash)...';
+              const res = await fetch('/ios-files-clear-trash', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ folderId })
+              });
+              const data = await res.json();
+              await scanIOSFiles();
+              st.textContent = data.message || `Đã dọn ${data.deleted || 0} tệp trong Thùng rác.`;
+            }
+
+            async function clearIOSRecents() {
+              if (!confirm('Xóa chỉ mục Gần đây (Recents), dọn tệp rác cũ còn sót và xóa toàn bộ tệp lỗi/không tồn tại trong các thư mục đã gắn?')) return;
+              const st = document.getElementById('iosFileStatus');
+              st.textContent = 'Đang dọn chỉ mục Gần đây và các tệp lỗi/không tồn tại...';
+              const res = await fetch('/ios-files-clear-recents', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+              });
+              const data = await res.json();
+              await scanIOSFiles();
+              st.textContent = data.message || 'Đã làm sạch chỉ mục Gần đây.';
             }
 
             async function saveSelectedIOSFilesToPhotos() {
-              const paths = iosAllFiles
-                .filter(f => iosSelectedPaths.has(f.path) && (f.category === 'picture' || f.category === 'video'))
-                .map(f => f.path);
-              if (!paths.length) return;
+              const items = iosAllFiles
+                .filter(f => iosSelectedIds.has(f.id) && (f.category === 'picture' || f.category === 'video') && !f.isBroken)
+                .map(f => ({ folderId: f.folderId, path: f.path }));
+              if (!items.length) return;
               const st = document.getElementById('iosFileStatus');
-              st.textContent = `Đang chuyển ${paths.length} ảnh/video vào Bộ sưu tập iOS...`;
+              st.textContent = `Đang chuyển ${items.length} ảnh/video vào Bộ sưu tập iOS...`;
               const res = await fetch('/ios-files-to-photos', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ paths })
+                body: JSON.stringify({ items })
               });
               const data = await res.json();
               st.textContent = data.ok ? `✓ ${data.message}` : `✗ ${data.message || 'Lỗi chuyển vào Bộ sưu tập.'}`;
             }
 
-            async function saveSingleIOSFileToPhotos(path) {
+            async function saveSingleIOSFileToPhotos(f) {
               const st = document.getElementById('iosFileStatus');
               st.textContent = 'Đang chuyển vào Bộ sưu tập iOS...';
               const res = await fetch('/ios-files-to-photos', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ paths: [path] })
+                body: JSON.stringify({ items: [{ folderId: f.folderId, path: f.path }] })
               });
               const data = await res.json();
               st.textContent = data.ok ? `✓ ${data.message}` : `✗ ${data.message || 'Lỗi chuyển vào Bộ sưu tập.'}`;
