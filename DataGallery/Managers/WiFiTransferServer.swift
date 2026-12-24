@@ -1066,21 +1066,36 @@ final class WiFiTransferServer: ObservableObject {
 
     private func handleScanIOSFiles(connection: NWConnection) {
         let root = documentsRootURL.standardizedFileURL
+        let dataRootPath = dataDirectoryURL.standardizedFileURL.path
+        let ipaDirPath = dataDirectoryURL.appendingPathComponent("ipa", isDirectory: true).standardizedFileURL.path
         let fm = FileManager.default
         var results: [(rel: String, name: String, ext: String, category: String, size: Int64, date: Date)] = []
 
         if let enumerator = fm.enumerator(
             at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) {
             for case let fileURL as URL in enumerator {
-                let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey])
+                let stdPath = fileURL.standardizedFileURL.path
+                let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey])
+
+                // Bỏ qua toàn bộ thư mục Album/nhạc/giọng nói bên trong `Documents/data/`, CHỈ giữ lại `Documents/data/ipa` và các tệp ngoài `data/` trong thư mục Tệp iOS
+                if vals?.isDirectory == true {
+                    if stdPath.hasPrefix(dataRootPath + "/") && stdPath != ipaDirPath && !stdPath.hasPrefix(ipaDirPath + "/") {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+
                 guard vals?.isRegularFile == true else { continue }
+                if stdPath.hasPrefix(dataRootPath + "/") && !stdPath.hasPrefix(ipaDirPath + "/") {
+                    continue
+                }
+
                 let name = fileURL.lastPathComponent
                 if name.hasPrefix(".") { continue }
 
-                let stdPath = fileURL.standardizedFileURL.path
                 let rel = stdPath.hasPrefix(root.path)
                     ? String(stdPath.dropFirst(root.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                     : name
