@@ -227,6 +227,23 @@ final class WiFiTransferServer: ObservableObject {
         } else if method == "GET" && path == "/ipa" {
             let nameParam = urlComponents?.queryItems?.first(where: { $0.name == "name" })?.value ?? ""
             handleServeIPAFile(filename: nameParam, connection: connection)
+        } else if method == "GET" && path == "/ios-files" {
+            handleScanIOSFiles(connection: connection)
+        } else if method == "GET" && path == "/ios-file-thumb" {
+            let relPath = urlComponents?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
+            handleServeIOSFileThumb(relativePath: relPath, connection: connection)
+        } else if method == "GET" && path == "/ios-file" {
+            let relPath = urlComponents?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
+            let isDownload = urlComponents?.queryItems?.first(where: { $0.name == "download" })?.value == "1"
+            handleServeIOSFile(relativePath: relPath, asAttachment: isDownload, connection: connection)
+        } else if method == "POST" && path == "/ios-files-delete" {
+            readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
+                self.handleDeleteIOSFiles(bodyData: bodyData, connection: connection)
+            }
+        } else if method == "POST" && path == "/ios-files-to-photos" {
+            readFullSmallBody(connection: connection, accumulated: initialBody, expectedLength: contentLength) { bodyData in
+                self.handleSaveIOSFilesToPhotos(bodyData: bodyData, connection: connection)
+            }
         } else {
             sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
         }
@@ -1019,6 +1036,233 @@ final class WiFiTransferServer: ObservableObject {
         })
     }
 
+    // MARK: - Quản lý File trong thư mục Tệp (Documents) của iOS
+
+    private var documentsRootURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    private func resolveSafeDocumentsURL(relativePath: String) -> URL? {
+        let cleaned = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !cleaned.isEmpty, !cleaned.contains("..") else { return nil }
+        let baseStd = documentsRootURL.standardizedFileURL
+        let candidate = baseStd.appendingPathComponent(cleaned).standardizedFileURL
+        guard candidate.path.hasPrefix(baseStd.path) else { return nil }
+        guard FileManager.default.fileExists(atPath: candidate.path) else { return nil }
+        return candidate
+    }
+
+    private func classifyFileCategory(ext: String) -> String {
+        let lower = ext.lowercased()
+        let docExts: Set<String> = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "csv"]
+        let textExts: Set<String> = ["txt", "md", "json", "xml", "html", "htm", "css", "js", "swift", "py", "log", "ini", "yaml", "yml"]
+        if imageExtensions.contains(lower) { return "picture" }
+        if videoExtensions.contains(lower) { return "video" }
+        if docExts.contains(lower) { return "doc" }
+        if textExts.contains(lower) { return "text" }
+        if lower == "ipa" { return "ipa" }
+        return "other"
+    }
+
+    private func handleScanIOSFiles(connection: NWConnection) {
+        let root = documentsRootURL.standardizedFileURL
+        let fm = FileManager.default
+        var results: [(rel: String, name: String, ext: String, category: String, size: Int64, date: Date)] = []
+
+        if let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) {
+            for case let fileURL as URL in enumerator {
+                let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey])
+                guard vals?.isRegularFile == true else { continue }
+                let name = fileURL.lastPathComponent
+                if name.hasPrefix(".") { continue }
+
+                let stdPath = fileURL.standardizedFileURL.path
+                let rel = stdPath.hasPrefix(root.path)
+                    ? String(stdPath.dropFirst(root.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    : name
+                let ext = fileURL.pathExtension.lowercased()
+                let category = classifyFileCategory(ext: ext)
+                let size = Int64(vals?.fileSize ?? 0)
+                let date = vals?.contentModificationDate ?? vals?.creationDate ?? Date.distantPast
+                results.append((rel, name, ext, category, size, date))
+            }
+        }
+
+        results.sort { $0.date > $1.date }
+        let iso = ISO8601DateFormatter()
+        let jsonList: [[String: Any]] = results.map { item in
+            [
+                "path": item.rel,
+                "name": item.name,
+                "ext": item.ext.isEmpty ? "FILE" : item.ext.uppercased(),
+                "category": item.category,
+                "size": item.size,
+                "date": iso.string(from: item.date)
+            ]
+        }
+        let body = (try? JSONSerialization.data(withJSONObject: ["files": jsonList])) ?? Data("{\"files\":[]}".utf8)
+        sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: body)
+    }
+
+    private func handleServeIOSFileThumb(relativePath: String, connection: NWConnection) {
+        guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath) else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+            return
+        }
+        let ext = fileURL.pathExtension.lowercased()
+        var jpegData: Data?
+
+        if imageExtensions.contains(ext) {
+            if let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 280
+                ]
+                if let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    jpegData = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
+                }
+            }
+        } else if videoExtensions.contains(ext) {
+            let asset = AVURLAsset(url: fileURL)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 280, height: 280)
+            let time = CMTime(seconds: 0.1, preferredTimescale: 600)
+            if let cgImg = try? generator.copyCGImage(at: time, actualTime: nil) {
+                jpegData = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72)
+            }
+        }
+
+        if let jpegData {
+            sendResponse(
+                connection: connection,
+                status: "200 OK",
+                contentType: "image/jpeg",
+                extraHeaders: "Cache-Control: public, max-age=3600\r\n",
+                body: jpegData
+            )
+        } else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("No Thumb".utf8))
+        }
+    }
+
+    private func handleServeIOSFile(relativePath: String, asAttachment: Bool, connection: NWConnection) {
+        guard let fileURL = resolveSafeDocumentsURL(relativePath: relativePath) else {
+            sendResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+            return
+        }
+        let ext = fileURL.pathExtension.lowercased()
+        let mime: String
+        switch ext {
+        case "jpg", "jpeg": mime = "image/jpeg"
+        case "png": mime = "image/png"
+        case "gif": mime = "image/gif"
+        case "webp": mime = "image/webp"
+        case "mp4", "m4v": mime = "video/mp4"
+        case "mov": mime = "video/quicktime"
+        case "pdf": mime = "application/pdf"
+        case "txt", "md", "log", "json": mime = "text/plain; charset=utf-8"
+        default: mime = "application/octet-stream"
+        }
+
+        guard let data = try? Data(contentsOf: fileURL) else {
+            sendResponse(connection: connection, status: "500 Internal Server Error", contentType: "text/plain", body: Data("Read Error".utf8))
+            return
+        }
+        let disp = asAttachment ? "attachment; filename=\"\(fileURL.lastPathComponent)\"" : "inline"
+        var headerStr = "HTTP/1.1 200 OK\r\n"
+        headerStr += "Content-Type: \(mime)\r\n"
+        headerStr += "Content-Disposition: \(disp)\r\n"
+        headerStr += "Content-Length: \(data.count)\r\n"
+        headerStr += "Connection: close\r\n\r\n"
+        var packet = Data(headerStr.utf8)
+        packet.append(data)
+        connection.send(content: packet, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func handleDeleteIOSFiles(bodyData: Data, connection: NWConnection) {
+        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+        let paths = (obj?["paths"] as? [String]) ?? []
+        let fm = FileManager.default
+        var deleted = 0
+
+        for rel in paths {
+            if let fileURL = resolveSafeDocumentsURL(relativePath: rel) {
+                if (try? fm.removeItem(at: fileURL)) != nil {
+                    deleted += 1
+                }
+            }
+        }
+
+        Task { @MainActor in
+            DataManager.shared.reloadData()
+            self.receivedLog.insert("🗑 Đã xóa \(deleted) file trong Quản lý File iOS", at: 0)
+        }
+        let json = (try? JSONSerialization.data(withJSONObject: ["ok": true, "deleted": deleted])) ?? Data("{\"ok\":true}".utf8)
+        sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+    }
+
+    private func handleSaveIOSFilesToPhotos(bodyData: Data, connection: NWConnection) {
+        let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+        let paths = (obj?["paths"] as? [String]) ?? []
+
+        var mediaEntries: [(url: URL, isVideo: Bool)] = []
+        for rel in paths {
+            guard let fileURL = resolveSafeDocumentsURL(relativePath: rel) else { continue }
+            let ext = fileURL.pathExtension.lowercased()
+            if imageExtensions.contains(ext) {
+                mediaEntries.append((fileURL, false))
+            } else if videoExtensions.contains(ext) {
+                mediaEntries.append((fileURL, true))
+            }
+        }
+
+        guard !mediaEntries.isEmpty else {
+            let json = (try? JSONSerialization.data(withJSONObject: ["ok": false, "saved": 0, "message": "Không có file ảnh/video hợp lệ nào được chọn."])) ?? Data("{\"ok\":false}".utf8)
+            sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+            return
+        }
+
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                let json = (try? JSONSerialization.data(withJSONObject: ["ok": false, "saved": 0, "message": "Chưa được cấp quyền lưu vào Bộ sưu tập iOS."])) ?? Data("{\"ok\":false}".utf8)
+                self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+                return
+            }
+
+            PHPhotoLibrary.shared().performChanges({
+                for entry in mediaEntries {
+                    if entry.isVideo {
+                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: entry.url)
+                    } else {
+                        PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: entry.url)
+                    }
+                }
+            }) { success, error in
+                let savedCount = success ? mediaEntries.count : 0
+                if success {
+                    Task { @MainActor in
+                        self.receivedLog.insert("✓ Đã chuyển \(savedCount) ảnh/video từ Files vào Bộ sưu tập iOS", at: 0)
+                    }
+                }
+                let payload: [String: Any] = [
+                    "ok": success,
+                    "saved": savedCount,
+                    "message": success ? "Đã chuyển \(savedCount) ảnh/video vào Bộ sưu tập iOS." : (error?.localizedDescription ?? "Không thể lưu vào Bộ sưu tập.")
+                ]
+                let json = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":false}".utf8)
+                self.sendResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+            }
+        }
+    }
+
     private func sanitizeFilename(_ name: String) -> String {
         let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
         return name.components(separatedBy: invalid).joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1183,6 +1427,40 @@ final class WiFiTransferServer: ObservableObject {
                 <button onclick="uploadIPA()">Tải lên .IPA</button>
               </div>
               <div id="ipaStatus" style="font-size:13px;color:#38bdf8;"></div>
+            </div>
+
+            <div class="card">
+              <div class="toolbar">
+                <div>
+                  <h2 style="margin:0 0 4px;font-size:18px;">Quản lý File (Thư mục Tệp trên iOS)</h2>
+                  <p class="sub" style="margin:0;">Quét toàn bộ tệp trong thư mục Files của ứng dụng, lọc theo định dạng, xóa hoặc chuyển ảnh/video vào Bộ sưu tập iOS.</p>
+                </div>
+                <div class="toolbar-actions">
+                  <button onclick="scanIOSFiles()">🔍 Quét File iOS</button>
+                </div>
+              </div>
+
+              <div class="row" id="iosFilterBar" style="margin-bottom:12px;">
+                <button class="secondary" id="flt_all" onclick="setIOSFilter('all')">All File (0)</button>
+                <button class="secondary" id="flt_picture" onclick="setIOSFilter('picture')">Picture (0)</button>
+                <button class="secondary" id="flt_video" onclick="setIOSFilter('video')">Video (0)</button>
+                <button class="secondary" id="flt_doc" onclick="setIOSFilter('doc')">Doc File (0)</button>
+                <button class="secondary" id="flt_text" onclick="setIOSFilter('text')">Text File (0)</button>
+                <button class="secondary" id="flt_ipa" onclick="setIOSFilter('ipa')">IPA File (0)</button>
+              </div>
+
+              <div class="toolbar" style="margin-bottom:12px;">
+                <div id="iosFileStatus" style="font-size:13px;color:#38bdf8;">Nhấn "Quét File iOS" để tải danh sách tệp.</div>
+                <div class="toolbar-actions">
+                  <button class="secondary" onclick="selectAllIOSFiles()">Chọn tất cả</button>
+                  <button class="secondary" onclick="deselectAllIOSFiles()">Bỏ chọn</button>
+                  <button class="success" id="btnIOSToPhotos" onclick="saveSelectedIOSFilesToPhotos()" disabled>Chuyển vào Bộ sưu tập (0)</button>
+                  <button class="danger" id="btnIOSDelete" onclick="deleteSelectedIOSFiles()" disabled>Xóa đã chọn (0)</button>
+                </div>
+              </div>
+
+              <div id="iosFilesGrid" class="grid"></div>
+              <div id="iosFilesEmpty" class="empty" style="display:none;">Không có tệp nào trong bộ lọc này.</div>
             </div>
           </div>
 
@@ -1517,6 +1795,213 @@ final class WiFiTransferServer: ObservableObject {
               } catch (e) {
                 status.textContent = '✗ Mất kết nối khi tải .ipa.';
               }
+            }
+
+            // MARK: Quản lý File iOS (Quét, Lọc, Thumbnail, Xóa, Chuyển Ảnh/Video vào Bộ sưu tập iOS)
+            let iosAllFiles = [];
+            let iosCurrentFilter = 'all';
+            let iosSelectedPaths = new Set();
+
+            async function scanIOSFiles() {
+              const st = document.getElementById('iosFileStatus');
+              st.textContent = 'Đang quét thư mục Tệp trên iOS...';
+              try {
+                const res = await fetch('/ios-files');
+                const data = await res.json();
+                iosAllFiles = data.files || [];
+                iosSelectedPaths.clear();
+                updateIOSFilterCounts();
+                renderIOSFiles();
+                st.textContent = `Đã quét xong: ${iosAllFiles.length} tệp trong thư mục Files của iOS.`;
+              } catch (e) {
+                st.textContent = '✗ Lỗi khi quét thư mục Tệp trên iOS.';
+              }
+            }
+
+            function updateIOSFilterCounts() {
+              const counts = { all: iosAllFiles.length, picture: 0, video: 0, doc: 0, text: 0, ipa: 0 };
+              for (const f of iosAllFiles) {
+                if (counts[f.category] !== undefined) counts[f.category]++;
+              }
+              const labels = {
+                all: `All File (${counts.all})`,
+                picture: `Picture (${counts.picture})`,
+                video: `Video (${counts.video})`,
+                doc: `Doc File (${counts.doc})`,
+                text: `Text File (${counts.text})`,
+                ipa: `IPA File (${counts.ipa})`
+              };
+              for (const key of Object.keys(labels)) {
+                const btn = document.getElementById('flt_' + key);
+                if (btn) {
+                  btn.textContent = labels[key];
+                  btn.style.background = (iosCurrentFilter === key) ? '#3b82f6' : '#334155';
+                }
+              }
+            }
+
+            function setIOSFilter(cat) {
+              iosCurrentFilter = cat;
+              updateIOSFilterCounts();
+              renderIOSFiles();
+            }
+
+            function getFilteredIOSFiles() {
+              if (iosCurrentFilter === 'all') return iosAllFiles;
+              return iosAllFiles.filter(f => f.category === iosCurrentFilter);
+            }
+
+            function updateIOSActionButtons() {
+              const delBtn = document.getElementById('btnIOSDelete');
+              const photoBtn = document.getElementById('btnIOSToPhotos');
+              const totalSel = iosSelectedPaths.size;
+              let mediaCount = 0;
+              for (const f of iosAllFiles) {
+                if (iosSelectedPaths.has(f.path) && (f.category === 'picture' || f.category === 'video')) {
+                  mediaCount++;
+                }
+              }
+              delBtn.textContent = `Xóa đã chọn (${totalSel})`;
+              delBtn.disabled = totalSel === 0;
+              photoBtn.textContent = `Chuyển vào Bộ sưu tập (${mediaCount})`;
+              photoBtn.disabled = mediaCount === 0;
+            }
+
+            function toggleIOSSelect(path, checked) {
+              if (checked) iosSelectedPaths.add(path);
+              else iosSelectedPaths.delete(path);
+              updateIOSActionButtons();
+              const card = document.querySelector(`[data-ios-path="${CSS.escape(path)}"]`);
+              if (card) card.classList.toggle('selected', checked);
+            }
+
+            function selectAllIOSFiles() {
+              const list = getFilteredIOSFiles();
+              list.forEach(f => iosSelectedPaths.add(f.path));
+              renderIOSFiles();
+            }
+
+            function deselectAllIOSFiles() {
+              iosSelectedPaths.clear();
+              renderIOSFiles();
+            }
+
+            function renderIOSFiles() {
+              const grid = document.getElementById('iosFilesGrid');
+              const empty = document.getElementById('iosFilesEmpty');
+              const list = getFilteredIOSFiles();
+              grid.innerHTML = '';
+              updateIOSActionButtons();
+
+              if (!list.length) {
+                empty.style.display = 'block';
+                return;
+              }
+              empty.style.display = 'none';
+
+              for (const f of list) {
+                const isSel = iosSelectedPaths.has(f.path);
+                const isMedia = (f.category === 'picture' || f.category === 'video');
+                const card = document.createElement('div');
+                card.className = 'item-card' + (isSel ? ' selected' : '');
+                card.dataset.iosPath = f.path;
+
+                const encPath = encodeURIComponent(f.path);
+                const thumbHTML = isMedia
+                  ? `<img loading="lazy" src="/ios-file-thumb?path=${encPath}" alt="" />` +
+                    (f.category === 'video' ? `<span class="video-badge">VIDEO</span>` : '')
+                  : `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#1e293b;color:#38bdf8;">
+                       <div style="font-size:26px;font-weight:800;letter-spacing:1px;">.${f.ext}</div>
+                       <div style="font-size:11px;color:#94a3b8;margin-top:4px;">${f.category.toUpperCase()}</div>
+                     </div>`;
+
+                const photoBtnHTML = isMedia
+                  ? `<button class="success" onclick="saveSingleIOSFileToPhotos('${f.path.replace(/'/g, "\\'")}')">→ Ảnh iOS</button>`
+                  : '';
+
+                card.innerHTML = `
+                  <div class="thumb-wrap" onclick="previewIOSFile('${f.path.replace(/'/g, "\\'")}', '${f.category}')">
+                    <input type="checkbox" class="check-box" ${isSel ? 'checked' : ''}
+                      onclick="event.stopPropagation(); toggleIOSSelect('${f.path.replace(/'/g, "\\'")}', this.checked)" />
+                    ${thumbHTML}
+                  </div>
+                  <div class="item-meta">
+                    <div class="item-name" title="${f.path}">${f.name}</div>
+                    <div class="item-sub">${formatSize(f.size)} • .${f.ext}</div>
+                    <div class="item-btns">
+                      <button class="secondary" onclick="window.location='/ios-file?path=${encPath}&download=1'">Tải</button>
+                      ${photoBtnHTML}
+                      <button class="danger" onclick="deleteSingleIOSFile('${f.path.replace(/'/g, "\\'")}')">Xóa</button>
+                    </div>
+                  </div>
+                `;
+                grid.appendChild(card);
+              }
+            }
+
+            function previewIOSFile(path, category) {
+              const enc = encodeURIComponent(path);
+              if (category === 'picture') {
+                const modal = document.getElementById('previewModal');
+                document.getElementById('modalBody').innerHTML = `<img class="modal-content" src="/ios-file?path=${enc}" />`;
+                modal.classList.add('open');
+              } else if (category === 'video') {
+                const modal = document.getElementById('previewModal');
+                document.getElementById('modalBody').innerHTML = `<video class="modal-content" controls autoplay src="/ios-file?path=${enc}"></video>`;
+                modal.classList.add('open');
+              } else {
+                window.open(`/ios-file?path=${enc}&download=1`, '_blank');
+              }
+            }
+
+            async function deleteSelectedIOSFiles() {
+              const paths = Array.from(iosSelectedPaths);
+              if (!paths.length) return;
+              if (!confirm(`Xóa vĩnh viễn ${paths.length} tệp đã chọn khỏi thư mục Files trên iOS?`)) return;
+              await fetch('/ios-files-delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths })
+              });
+              await scanIOSFiles();
+            }
+
+            async function deleteSingleIOSFile(path) {
+              if (!confirm('Xóa tệp này khỏi thư mục Files trên iOS?')) return;
+              await fetch('/ios-files-delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths: [path] })
+              });
+              await scanIOSFiles();
+            }
+
+            async function saveSelectedIOSFilesToPhotos() {
+              const paths = iosAllFiles
+                .filter(f => iosSelectedPaths.has(f.path) && (f.category === 'picture' || f.category === 'video'))
+                .map(f => f.path);
+              if (!paths.length) return;
+              const st = document.getElementById('iosFileStatus');
+              st.textContent = `Đang chuyển ${paths.length} ảnh/video vào Bộ sưu tập iOS...`;
+              const res = await fetch('/ios-files-to-photos', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths })
+              });
+              const data = await res.json();
+              st.textContent = data.ok ? `✓ ${data.message}` : `✗ ${data.message || 'Lỗi chuyển vào Bộ sưu tập.'}`;
+            }
+
+            async function saveSingleIOSFileToPhotos(path) {
+              const st = document.getElementById('iosFileStatus');
+              st.textContent = 'Đang chuyển vào Bộ sưu tập iOS...';
+              const res = await fetch('/ios-files-to-photos', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths: [path] })
+              });
+              const data = await res.json();
+              st.textContent = data.ok ? `✓ ${data.message}` : `✗ ${data.message || 'Lỗi chuyển vào Bộ sưu tập.'}`;
             }
 
             loadAlbums();
