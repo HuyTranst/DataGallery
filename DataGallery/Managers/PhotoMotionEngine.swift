@@ -470,7 +470,7 @@ final class PhotoMotionEngine: ObservableObject {
         desc.vertexFunction = vFunc
         desc.fragmentFunction = fFunc
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipelineState = try? device.newRenderPipelineState(with: desc)
+        pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
 
         if let cgImage = sourceImage.cgImage {
             let loader = MTKTextureLoader(device: device)
@@ -633,8 +633,9 @@ final class PhotoMotionEngine: ObservableObject {
                 )
             }
 
+            let finalFaces = detected
             await MainActor.run {
-                self.faces = detected
+                self.faces = finalFaces
                 self.isDetectingFaces = false
             }
         }
