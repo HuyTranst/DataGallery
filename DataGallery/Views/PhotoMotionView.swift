@@ -3,7 +3,7 @@ import MetalKit
 import Photos
 
 /// Khung hiển thị Metal 60 FPS cho hiệu ứng Motion trên ảnh
-private struct MotionMetalCanvas: UIViewRepresentable {
+struct MotionMetalCanvas: UIViewRepresentable {
     @ObservedObject var engine: PhotoMotionEngine
 
     func makeUIView(context: Context) -> MTKView {
@@ -79,6 +79,7 @@ struct PhotoMotionView: View {
 
     let item: MediaItem
     var onExportedVideo: ((URL) -> Void)?
+    var onSavedMotion: (() -> Void)?
 
     @StateObject private var engine: PhotoMotionEngine
     @State private var activeTab: MotionEditorTab = .regions
@@ -89,6 +90,7 @@ struct PhotoMotionView: View {
     @State private var eyeZoomAnchor: CGPoint = CGPoint(x: 0.5, y: 0.32)
     @State private var drawingPoints: [CGPoint] = []
     @State private var activeDrag: ActiveCanvasDrag = .none
+    @State private var saveToastText: String?
 
     // Xuất MP4
     @State private var exportHeight: Int = 1080
@@ -97,11 +99,12 @@ struct PhotoMotionView: View {
     @State private var exportProgress: Double = 0
     @State private var exportAlertMessage: String?
 
-    init(item: MediaItem, onExportedVideo: ((URL) -> Void)? = nil) {
+    init(item: MediaItem, onExportedVideo: ((URL) -> Void)? = nil, onSavedMotion: (() -> Void)? = nil) {
         self.item = item
         self.onExportedVideo = onExportedVideo
+        self.onSavedMotion = onSavedMotion
         let loaded = UIImage(contentsOfFile: item.url.path) ?? UIImage()
-        _engine = StateObject(wrappedValue: PhotoMotionEngine(image: loaded))
+        _engine = StateObject(wrappedValue: PhotoMotionEngine(image: loaded, sourceURL: item.url))
     }
 
     var body: some View {
@@ -176,10 +179,28 @@ struct PhotoMotionView: View {
             if isExporting {
                 exportOverlay
             }
+
+            if let toast = saveToastText {
+                VStack {
+                    Text(toast)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.green.opacity(0.9))
+                        .clipShape(Capsule())
+                        .padding(.top, 56)
+                    Spacer()
+                }
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
         }
         .onAppear {
             engine.startSensors()
-            engine.detectFaces()
+            if engine.faces.isEmpty {
+                engine.detectFaces()
+            }
         }
         .onDisappear {
             engine.stopSensors()
@@ -253,6 +274,28 @@ struct PhotoMotionView: View {
                     .frame(width: 34, height: 34)
                     .background(Color.blue)
                     .clipShape(Circle())
+            }
+
+            Button {
+                if engine.savePreset() {
+                    onSavedMotion?()
+                    withAnimation {
+                        saveToastText = "✓ Đã lưu Motion cho ảnh này"
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        withAnimation {
+                            saveToastText = nil
+                        }
+                    }
+                }
+            } label: {
+                Text("Lưu")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.green)
+                    .clipShape(Capsule())
             }
         }
         .padding(.horizontal, 14)
@@ -971,6 +1014,82 @@ struct PhotoMotionView: View {
             return CGRect(origin: .zero, size: containerSize)
         }
         let scale = min(containerSize.width / contentSize.width, containerSize.height / contentSize.height)
+        let w = contentSize.width * scale
+        let h = contentSize.height * scale
+        return CGRect(
+            x: (containerSize.width - w) * 0.5,
+            y: (containerSize.height - h) * 0.5,
+            width: w,
+            height: h
+        )
+    }
+}
+
+/// Trình phát Motion tự động khi duyệt ảnh trong MediaViewerView (nếu ảnh đã lưu cấu hình Motion)
+struct SavedPhotoMotionPlayerView: View {
+    let url: URL
+    let isActive: Bool
+    let isFullScreenFill: Bool
+    var onSingleTap: () -> Void
+
+    @StateObject private var engine: PhotoMotionEngine
+
+    init(url: URL, isActive: Bool, isFullScreenFill: Bool, onSingleTap: @escaping () -> Void) {
+        self.url = url
+        self.isActive = isActive
+        self.isFullScreenFill = isFullScreenFill
+        self.onSingleTap = onSingleTap
+        let loaded = UIImage(contentsOfFile: url.path) ?? UIImage()
+        _engine = StateObject(wrappedValue: PhotoMotionEngine(image: loaded, sourceURL: url))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let rect = fittedOrFilledRect(
+                contentSize: engine.imageSize,
+                containerSize: geo.size,
+                fill: isFullScreenFill
+            )
+            ZStack {
+                Color.black
+                MotionMetalCanvas(engine: engine)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onSingleTap()
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            engine.isPlaying = isActive
+            if isActive { engine.startSensors() }
+        }
+        .onDisappear {
+            engine.isPlaying = false
+            engine.stopSensors()
+        }
+        .onChange(of: isActive) { active in
+            engine.isPlaying = active
+            if active {
+                engine.startSensors()
+            } else {
+                engine.stopSensors()
+            }
+        }
+    }
+
+    private func fittedOrFilledRect(contentSize: CGSize, containerSize: CGSize, fill: Bool) -> CGRect {
+        guard contentSize.width > 0, contentSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
+            return CGRect(origin: .zero, size: containerSize)
+        }
+        let scale = fill
+            ? max(containerSize.width / contentSize.width, containerSize.height / contentSize.height)
+            : min(containerSize.width / contentSize.width, containerSize.height / contentSize.height)
         let w = contentSize.width * scale
         let h = contentSize.height * scale
         return CGRect(

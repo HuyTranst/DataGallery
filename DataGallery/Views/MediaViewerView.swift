@@ -16,6 +16,8 @@ struct MediaViewerView: View {
     @State private var showingExportDialog: Bool = false
     @State private var showingImageEditor: Bool = false
     @State private var showingMotionEditor: Bool = false
+    @State private var isMotionPlaybackEnabled: Bool = true
+    @State private var motionReloadToken: UUID = UUID()
     @State private var shareFileURL: URL?
     @State private var showingSavedSuccessAlert: Bool = false
 
@@ -53,12 +55,25 @@ struct MediaViewerView: View {
                         Group {
                             switch item.type {
                             case .image:
-                                ZoomableImageView(
-                                    url: item.url,
-                                    isFullScreenFill: $isFullScreenFill
-                                ) {
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        showControls.toggle()
+                                if isMotionPlaybackEnabled && MotionPresetStore.hasPreset(for: item.url) {
+                                    SavedPhotoMotionPlayerView(
+                                        url: item.url,
+                                        isActive: currentIndex == index,
+                                        isFullScreenFill: isFullScreenFill
+                                    ) {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            showControls.toggle()
+                                        }
+                                    }
+                                    .id("\(item.id)-\(motionReloadToken)")
+                                } else {
+                                    ZoomableImageView(
+                                        url: item.url,
+                                        isFullScreenFill: $isFullScreenFill
+                                    ) {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            showControls.toggle()
+                                        }
                                     }
                                 }
                             case .video:
@@ -154,11 +169,18 @@ struct MediaViewerView: View {
         }
         .fullScreenCover(isPresented: $showingMotionEditor) {
             if let item = currentItem, item.type == .image {
-                PhotoMotionView(item: item) { exportedURL in
-                    if let created = dataManager.allItems.first(where: { $0.url == exportedURL }) {
-                        items.insert(created, at: currentIndex + 1)
+                PhotoMotionView(
+                    item: item,
+                    onExportedVideo: { exportedURL in
+                        if let created = dataManager.allItems.first(where: { $0.url == exportedURL }) {
+                            items.insert(created, at: currentIndex + 1)
+                        }
+                    },
+                    onSavedMotion: {
+                        isMotionPlaybackEnabled = true
+                        motionReloadToken = UUID()
                     }
-                }
+                )
                 .environmentObject(dataManager)
             }
         }
@@ -389,6 +411,25 @@ struct MediaViewerView: View {
                         .padding(.vertical, 8)
                         .background(Color.white.opacity(0.2))
                         .clipShape(Capsule())
+                    }
+
+                    if let item = currentItem, item.type == .image, MotionPresetStore.hasPreset(for: item.url) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isMotionPlaybackEnabled.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isMotionPlaybackEnabled ? "play.circle.fill" : "pause.circle")
+                                Text(isMotionPlaybackEnabled ? "Motion: Bật" : "Motion: Tắt")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundColor(isMotionPlaybackEnabled ? .black : .white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(isMotionPlaybackEnabled ? Color.cyan : Color.white.opacity(0.2))
+                            .clipShape(Capsule())
+                        }
                     }
                 }
             }

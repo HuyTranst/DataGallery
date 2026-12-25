@@ -57,6 +57,7 @@ private final class ZoomableVideoScrollView: UIScrollView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        clipsToBounds = true
         videoView.backgroundColor = .clear
         videoView.playerLayer.videoGravity = .resizeAspect
         addSubview(videoView)
@@ -78,6 +79,7 @@ private final class ZoomableVideoScrollView: UIScrollView {
 private struct AVPlayerSurfaceView: UIViewRepresentable {
     let player: AVPlayer
     let url: URL
+    let isFullScreenFill: Bool
     var onSingleTap: () -> Void
 
     func makeUIView(context: Context) -> ZoomableVideoScrollView {
@@ -116,6 +118,10 @@ private struct AVPlayerSurfaceView: UIViewRepresentable {
     func updateUIView(_ uiView: ZoomableVideoScrollView, context: Context) {
         if uiView.videoView.playerLayer.player !== player {
             uiView.videoView.playerLayer.player = player
+        }
+        let targetGravity: AVLayerVideoGravity = isFullScreenFill ? .resizeAspectFill : .resizeAspect
+        if uiView.videoView.playerLayer.videoGravity != targetGravity {
+            uiView.videoView.playerLayer.videoGravity = targetGravity
         }
         if context.coordinator.currentURL != url {
             context.coordinator.currentURL = url
@@ -200,6 +206,7 @@ struct VideoPlayerView: View {
     @State private var currentAudioSourceURL: URL?
 
     @State private var isPlaying: Bool = false
+    @State private var isFullScreenFill: Bool = false
     @State private var isLooping: Bool = true
     @State private var isReverseLoopEnabled: Bool = false
     @State private var isAutoPlayNext: Bool = false
@@ -235,7 +242,7 @@ struct VideoPlayerView: View {
     var body: some View {
         ZStack {
             if let player {
-                AVPlayerSurfaceView(player: player, url: url) {
+                AVPlayerSurfaceView(player: player, url: url, isFullScreenFill: isFullScreenFill) {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         showControls.toggle()
                     }
@@ -452,6 +459,26 @@ struct VideoPlayerView: View {
                             .font(.title3)
                             .foregroundColor(.white)
                             .frame(width: 34, height: 34)
+                    }
+
+                    // Nút Full bung rộng video hết màn hình (giống bên xem ảnh)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            isFullScreenFill.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isFullScreenFill
+                                  ? "arrow.down.right.and.arrow.up.left"
+                                  : "arrow.up.left.and.arrow.down.right")
+                            Text("Full")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(isFullScreenFill ? .black : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(isFullScreenFill ? Color.white : Color.white.opacity(0.18))
+                        .clipShape(Capsule())
                     }
 
                     // Chọn tốc độ phát

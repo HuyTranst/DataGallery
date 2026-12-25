@@ -15,7 +15,7 @@ enum MotionRegionKind: String, Codable {
     case freehand
 }
 
-enum MotionDriveMode: String, CaseIterable, Identifiable {
+enum MotionDriveMode: String, CaseIterable, Identifiable, Codable {
     case off = "Tắt"
     case auto = "Tự động"
     case sensor = "Rung ĐT"
@@ -23,7 +23,7 @@ enum MotionDriveMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum MotionAutoPattern: String, CaseIterable, Identifiable {
+enum MotionAutoPattern: String, CaseIterable, Identifiable, Codable {
     case jogging = "Chạy bộ"
     case bounce = "Lên xuống"
     case sway = "Lắc ngang"
@@ -31,7 +31,7 @@ enum MotionAutoPattern: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum WindDirection: String, CaseIterable, Identifiable {
+enum WindDirection: String, CaseIterable, Identifiable, Codable {
     case right = "Thổi phải"
     case left = "Thổi trái"
     var id: String { rawValue }
@@ -39,7 +39,7 @@ enum WindDirection: String, CaseIterable, Identifiable {
 }
 
 /// Một vùng chuyển động đàn hồi (vòng tròn, elip hoặc vùng vẽ tay tự do)
-struct MotionRegion: Identifiable {
+struct MotionRegion: Identifiable, Codable {
     let id: UUID
     var kind: MotionRegionKind
     var center: CGPoint
@@ -154,8 +154,8 @@ private struct RegionPhysicsState {
 }
 
 /// Dữ liệu điểm mốc khuôn mặt từ Apple Vision (chuẩn hóa [0, 1], gốc trên-trái)
-struct FaceMotionFeature: Identifiable {
-    let id = UUID()
+struct FaceMotionFeature: Identifiable, Codable {
+    var id = UUID()
     var faceBox: CGRect
 
     var leftEyeCenter: CGPoint
@@ -174,7 +174,7 @@ struct FaceMotionFeature: Identifiable {
     var mouthAngle: Float
 }
 
-struct MotionSettings {
+struct MotionSettings: Codable {
     var driveMode: MotionDriveMode = .auto
     var autoPattern: MotionAutoPattern = .jogging
     var intensity: Float = 1.0       // 0.1 ... 2.0
@@ -201,6 +201,70 @@ struct MotionSettings {
     var windDirection: WindDirection = .right
 
     var exportDuration: Double = 6.0 // giây
+}
+
+// MARK: - Lưu trữ cấu hình Motion cho từng ảnh (ẩn trong .vault_data/.motion_presets)
+
+struct MotionPresetData: Codable {
+    var version: Int = 1
+    var regions: [MotionRegion]
+    var settings: MotionSettings
+    var faces: [FaceMotionFeature]
+    var updatedAt: Date = Date()
+}
+
+enum MotionPresetStore {
+    private static var presetsDirectoryURL: URL {
+        DataManager.secureDataDirectoryURL.appendingPathComponent(".motion_presets", isDirectory: true)
+    }
+
+    private static func presetURL(for imageURL: URL) -> URL {
+        let baseStd = DataManager.secureDataDirectoryURL.standardizedFileURL.path
+        let imgStd = imageURL.standardizedFileURL.path
+        let keySource: String
+        if imgStd.hasPrefix(baseStd + "/") {
+            keySource = String(imgStd.dropFirst(baseStd.count + 1))
+        } else {
+            keySource = imageURL.lastPathComponent
+        }
+        let safeKey = Data(keySource.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        return presetsDirectoryURL.appendingPathComponent("\(safeKey).motion.json")
+    }
+
+    static func hasPreset(for imageURL: URL) -> Bool {
+        FileManager.default.fileExists(atPath: presetURL(for: imageURL).path)
+    }
+
+    static func load(for imageURL: URL) -> MotionPresetData? {
+        let url = presetURL(for: imageURL)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(MotionPresetData.self, from: data)
+    }
+
+    @discardableResult
+    static func save(_ preset: MotionPresetData, for imageURL: URL) -> Bool {
+        let fm = FileManager.default
+        let dir = presetsDirectoryURL
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let url = presetURL(for: imageURL)
+        guard let data = try? JSONEncoder().encode(preset) else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    static func deletePreset(for imageURL: URL) {
+        try? FileManager.default.removeItem(at: presetURL(for: imageURL))
+    }
 }
 
 // MARK: - Metal Uniforms
@@ -538,8 +602,10 @@ final class PhotoMotionEngine: ObservableObject {
     @Published var settings = MotionSettings()
     @Published var isPlaying: Bool = true
     @Published var isDetectingFaces: Bool = false
+    @Published var hasSavedPreset: Bool = false
 
     let sourceImage: UIImage
+    let sourceURL: URL?
     let imageSize: CGSize
 
     /// Trạng thái vật lý 60 FPS tách riêng để thanh trượt/picker luôn mượt
@@ -558,17 +624,51 @@ final class PhotoMotionEngine: ObservableObject {
     private var pipelineState: MTLRenderPipelineState?
     private var sourceTexture: MTLTexture?
 
-    init(image: UIImage) {
+    init(image: UIImage, sourceURL: URL? = nil) {
         let normalized = Self.normalizeOrientation(image)
         self.sourceImage = normalized
+        self.sourceURL = sourceURL
         self.imageSize = normalized.size
 
         self.device = MTLCreateSystemDefaultDevice()
         self.commandQueue = device?.makeCommandQueue()
         setupMetal()
 
-        addTwoDefaultCircles()
+        if let sourceURL, let saved = MotionPresetStore.load(for: sourceURL) {
+            self.regions = saved.regions
+            self.settings = saved.settings
+            self.faces = saved.faces
+            self.selectedRegionID = saved.regions.first?.id
+            var map: [UUID: RegionPhysicsState] = [:]
+            for r in saved.regions {
+                map[r.id] = RegionPhysicsState()
+            }
+            self.physicsMap = map
+            self.hasSavedPreset = true
+        } else {
+            addTwoDefaultCircles()
+        }
         rebuildHairStrands()
+    }
+
+    @discardableResult
+    func savePreset() -> Bool {
+        guard let sourceURL else { return false }
+        let preset = MotionPresetData(
+            regions: regions,
+            settings: settings,
+            faces: faces,
+            updatedAt: Date()
+        )
+        let ok = MotionPresetStore.save(preset, for: sourceURL)
+        if ok { hasSavedPreset = true }
+        return ok
+    }
+
+    func deleteSavedPreset() {
+        guard let sourceURL else { return }
+        MotionPresetStore.deletePreset(for: sourceURL)
+        hasSavedPreset = false
     }
 
     deinit {
