@@ -57,16 +57,22 @@ private enum MotionEditorTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private enum EyeCalibTarget {
+    case leftEye
+    case rightEye
+    case mouth
+}
+
 private enum ActiveCanvasDrag {
     case none
     case drawFreehand
     case poke
     case moveRegion(UUID, startCenter: CGPoint, startLocation: CGPoint)
-    /// Kéo 1 trong 4 góc khung bao để chỉnh kích thước (signX, signY in {-1, +1})
-    case resizeCorner(UUID, signX: CGFloat, signY: CGFloat, center: CGPoint)
+    case resizeCorner(UUID, center: CGPoint)
+    case moveFaceLandmark(EyeCalibTarget, startPoint: CGPoint, startLocation: CGPoint)
 }
 
-/// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chớp mắt, mỉm cười, gió thổi tóc & xuất MP4
+/// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
 struct PhotoMotionView: View {
     @EnvironmentObject private var dataManager: DataManager
     @Environment(\.dismiss) private var dismiss
@@ -79,6 +85,8 @@ struct PhotoMotionView: View {
     @State private var showOverlay: Bool = true
     @State private var isFreehandMode: Bool = false
     @State private var isPokeMode: Bool = false
+    @State private var isCalibratingEyes: Bool = false
+    @State private var eyeZoomAnchor: CGPoint = CGPoint(x: 0.5, y: 0.32)
     @State private var drawingPoints: [CGPoint] = []
     @State private var activeDrag: ActiveCanvasDrag = .none
 
@@ -105,12 +113,19 @@ struct PhotoMotionView: View {
 
                 GeometryReader { geo in
                     let imageRect = fittedRect(for: engine.imageSize, in: geo.size)
+                    let zoomScale: CGFloat = isCalibratingEyes ? 2.6 : 1.0
+                    let anchorX = imageRect.minX + eyeZoomAnchor.x * imageRect.width
+                    let anchorY = imageRect.minY + eyeZoomAnchor.y * imageRect.height
+
                     ZStack {
                         MotionMetalCanvas(engine: engine)
                             .frame(width: imageRect.width, height: imageRect.height)
                             .position(x: imageRect.midX, y: imageRect.midY)
 
-                        if showOverlay && !isPokeMode {
+                        if isCalibratingEyes {
+                            eyeCalibrationOverlay(in: imageRect)
+                                .allowsHitTesting(false)
+                        } else if showOverlay && !isPokeMode {
                             regionOverlayCanvas(in: imageRect)
                                 .allowsHitTesting(false)
                         }
@@ -130,8 +145,29 @@ struct PhotoMotionView: View {
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(zoomScale, anchor: UnitPoint(
+                        x: anchorX / max(1, geo.size.width),
+                        y: anchorY / max(1, geo.size.height)
+                    ))
+                    .offset(x: isCalibratingEyes ? (geo.size.width * 0.5 - anchorX) : 0,
+                            y: isCalibratingEyes ? (geo.size.height * 0.5 - anchorY) : 0)
+                    .animation(.easeInOut(duration: 0.25), value: isCalibratingEyes)
+                    .clipped()
                     .contentShape(Rectangle())
-                    .gesture(unifiedCanvasGesture(in: imageRect))
+                    .gesture(unifiedCanvasGesture(
+                        in: imageRect,
+                        geoSize: geo.size,
+                        zoomScale: zoomScale,
+                        anchorPoint: CGPoint(x: anchorX, y: anchorY),
+                        panOffset: isCalibratingEyes
+                            ? CGSize(width: geo.size.width * 0.5 - anchorX, height: geo.size.height * 0.5 - anchorY)
+                            : .zero
+                    ))
+                    .overlay(alignment: .top) {
+                        if isCalibratingEyes {
+                            eyeCalibrationBanner
+                        }
+                    }
                 }
 
                 bottomDock
@@ -179,31 +215,33 @@ struct PhotoMotionView: View {
 
             Spacer()
 
-            Button {
-                isPokeMode.toggle()
-                if isPokeMode { isFreehandMode = false }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isPokeMode ? "hand.tap.fill" : "hand.tap")
-                    Text(isPokeMode ? "Chạm thử" : "Chỉnh vùng")
+            if !isCalibratingEyes {
+                Button {
+                    isPokeMode.toggle()
+                    if isPokeMode { isFreehandMode = false }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isPokeMode ? "hand.tap.fill" : "hand.tap")
+                        Text(isPokeMode ? "Chạm thử" : "Chỉnh vùng")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(isPokeMode ? .black : .white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(isPokeMode ? Color.yellow : Color.white.opacity(0.15))
+                    .clipShape(Capsule())
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundColor(isPokeMode ? .black : .white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(isPokeMode ? Color.yellow : Color.white.opacity(0.15))
-                .clipShape(Capsule())
-            }
 
-            Button {
-                showOverlay.toggle()
-            } label: {
-                Image(systemName: showOverlay ? "eye.fill" : "eye.slash")
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.15))
-                    .clipShape(Circle())
+                Button {
+                    showOverlay.toggle()
+                } label: {
+                    Image(systemName: showOverlay ? "eye.fill" : "eye.slash")
+                        .font(.subheadline)
+                        .foregroundColor(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.white.opacity(0.15))
+                        .clipShape(Circle())
+                }
             }
 
             Button {
@@ -222,14 +260,71 @@ struct PhotoMotionView: View {
         .background(Color.black.opacity(0.85))
     }
 
-    // MARK: - Unified Non-Blocking Visual Overlay + Hit-Test Gesture
+    private var eyeCalibrationBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "eyes")
+                .foregroundColor(.cyan)
+            Text("Kéo 2 tâm mắt & miệng vào đúng vị trí")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white)
+            Spacer()
+            Button("Xong") {
+                isCalibratingEyes = false
+            }
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.cyan)
+            .foregroundColor(.black)
+            .clipShape(Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.82))
+        .clipShape(Capsule())
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+    }
+
+    // MARK: - Eye Calibration Overlay
+
+    private func eyeCalibrationOverlay(in rect: CGRect) -> some View {
+        Canvas { context, _ in
+            guard let face = engine.faces.first else { return }
+
+            func drawMarker(center normPt: CGPoint, rxNorm: CGFloat, ryNorm: CGFloat, color: Color, label: String) {
+                let cx = rect.minX + normPt.x * rect.width
+                let cy = rect.minY + normPt.y * rect.height
+                let w = max(14, rxNorm * rect.width * 1.4)
+                let h = max(8, ryNorm * rect.height * 1.6)
+                let box = CGRect(x: cx - w * 0.5, y: cy - h * 0.5, width: w, height: h)
+
+                context.fill(Path(ellipseIn: box), with: .color(color.opacity(0.18)))
+                context.stroke(Path(ellipseIn: box), with: .color(color), lineWidth: 1.4)
+
+                // Tâm chữ thập nhỏ
+                var cross = Path()
+                cross.move(to: CGPoint(x: cx - 5, y: cy))
+                cross.addLine(to: CGPoint(x: cx + 5, y: cy))
+                cross.move(to: CGPoint(x: cx, y: cy - 5))
+                cross.addLine(to: CGPoint(x: cx, y: cy + 5))
+                context.stroke(cross, with: .color(color), lineWidth: 1.2)
+            }
+
+            drawMarker(center: face.leftEyeCenter, rxNorm: face.leftEyeWidth, ryNorm: face.leftEyeHeight, color: .cyan, label: "Trái")
+            drawMarker(center: face.rightEyeCenter, rxNorm: face.rightEyeWidth, ryNorm: face.rightEyeHeight, color: .yellow, label: "Phải")
+            drawMarker(center: face.mouthCenter, rxNorm: face.mouthWidth, ryNorm: face.mouthHeight, color: .green, label: "Môi")
+        }
+    }
+
+    // MARK: - Region Visual Overlay
 
     private func regionOverlayCanvas(in rect: CGRect) -> some View {
         Canvas { context, _ in
             for region in engine.regions {
                 let isSelected = (region.id == engine.selectedRegionID)
-                let cx = rect.minX + (region.center.x + CGFloat(region.dispX)) * rect.width
-                let cy = rect.minY + (region.center.y + CGFloat(region.dispY)) * rect.height
+                let cx = rect.minX + region.center.x * rect.width
+                let cy = rect.minY + region.center.y * rect.height
 
                 if region.kind == .circle {
                     let w = region.radiusX * 2 * rect.width
@@ -242,7 +337,6 @@ struct PhotoMotionView: View {
                     context.stroke(Path(ellipseIn: box), with: .color(strokeColor), lineWidth: isSelected ? 2.2 : 1.4)
 
                     if isSelected {
-                        // Khung nét đứt + 4 tay cầm ở 4 góc để kéo rộng/hẹp/to/nhỏ
                         context.stroke(
                             Path(box),
                             with: .color(Color.cyan.opacity(0.55)),
@@ -263,8 +357,8 @@ struct PhotoMotionView: View {
                 } else if region.freehandPoints.count >= 3 {
                     var path = Path()
                     for (i, pt) in region.freehandPoints.enumerated() {
-                        let px = rect.minX + (pt.x + CGFloat(region.dispX)) * rect.width
-                        let py = rect.minY + (pt.y + CGFloat(region.dispY)) * rect.height
+                        let px = rect.minX + pt.x * rect.width
+                        let py = rect.minY + pt.y * rect.height
                         if i == 0 { path.move(to: CGPoint(x: px, y: py)) } else { path.addLine(to: CGPoint(x: px, y: py)) }
                     }
                     path.closeSubpath()
@@ -277,14 +371,69 @@ struct PhotoMotionView: View {
         }
     }
 
-    private func unifiedCanvasGesture(in rect: CGRect) -> some Gesture {
+    // MARK: - Unified Hit-Test & Drag Gesture (hỗ trợ cả Zoom chỉnh mắt)
+
+    private func viewPointToImageNorm(
+        _ pt: CGPoint,
+        imageRect: CGRect,
+        zoomScale: CGFloat,
+        anchorPoint: CGPoint,
+        panOffset: CGSize
+    ) -> CGPoint {
+        let unpanned = CGPoint(x: pt.x - panOffset.width, y: pt.y - panOffset.height)
+        let unscaled = CGPoint(
+            x: anchorPoint.x + (unpanned.x - anchorPoint.x) / max(0.1, zoomScale),
+            y: anchorPoint.y + (unpanned.y - anchorPoint.y) / max(0.1, zoomScale)
+        )
+        let nx = min(1, max(0, (unscaled.x - imageRect.minX) / max(1, imageRect.width)))
+        let ny = min(1, max(0, (unscaled.y - imageRect.minY) / max(1, imageRect.height)))
+        return CGPoint(x: nx, y: ny)
+    }
+
+    private func unifiedCanvasGesture(
+        in rect: CGRect,
+        geoSize: CGSize,
+        zoomScale: CGFloat,
+        anchorPoint: CGPoint,
+        panOffset: CGSize
+    ) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { val in
-                let nx = min(1, max(0, (val.location.x - rect.minX) / max(1, rect.width)))
-                let ny = min(1, max(0, (val.location.y - rect.minY) / max(1, rect.height)))
-                let normPt = CGPoint(x: nx, y: ny)
+                let normPt = viewPointToImageNorm(
+                    val.location,
+                    imageRect: rect,
+                    zoomScale: zoomScale,
+                    anchorPoint: anchorPoint,
+                    panOffset: panOffset
+                )
+                let startNormPt = viewPointToImageNorm(
+                    val.startLocation,
+                    imageRect: rect,
+                    zoomScale: zoomScale,
+                    anchorPoint: anchorPoint,
+                    panOffset: panOffset
+                )
 
                 if case .none = activeDrag {
+                    // Chế độ phóng to chỉnh vị trí 2 mắt & miệng
+                    if isCalibratingEyes, let face = engine.faces.first {
+                        let dLeft = hypot(startNormPt.x - face.leftEyeCenter.x, startNormPt.y - face.leftEyeCenter.y)
+                        let dRight = hypot(startNormPt.x - face.rightEyeCenter.x, startNormPt.y - face.rightEyeCenter.y)
+                        let dMouth = hypot(startNormPt.x - face.mouthCenter.x, startNormPt.y - face.mouthCenter.y)
+
+                        let best = min(dLeft, min(dRight, dMouth))
+                        if best <= 0.14 {
+                            if best == dLeft {
+                                activeDrag = .moveFaceLandmark(.leftEye, startPoint: face.leftEyeCenter, startLocation: startNormPt)
+                            } else if best == dRight {
+                                activeDrag = .moveFaceLandmark(.rightEye, startPoint: face.rightEyeCenter, startLocation: startNormPt)
+                            } else {
+                                activeDrag = .moveFaceLandmark(.mouth, startPoint: face.mouthCenter, startLocation: startNormPt)
+                            }
+                        }
+                        return
+                    }
+
                     if isFreehandMode {
                         activeDrag = .drawFreehand
                         drawingPoints = [normPt]
@@ -296,30 +445,32 @@ struct PhotoMotionView: View {
                         return
                     }
 
-                    // 1. Ưu tiên kiểm tra chạm vào 4 góc của vùng đang chọn
+                    // 1. Kiểm tra chạm vào 4 góc của vòng tròn đang chọn
                     if let selID = engine.selectedRegionID,
                        let sel = engine.regions.first(where: { $0.id == selID }),
                        sel.kind == .circle {
-                        let cx = rect.minX + (sel.center.x + CGFloat(sel.dispX)) * rect.width
-                        let cy = rect.minY + (sel.center.y + CGFloat(sel.dispY)) * rect.height
+                        let cx = rect.minX + sel.center.x * rect.width
+                        let cy = rect.minY + sel.center.y * rect.height
                         let hw = sel.radiusX * rect.width
                         let hh = sel.radiusY * rect.height
-                        let cornerDefs: [(CGFloat, CGFloat)] = [(-1, -1), (1, -1), (-1, 1), (1, 1)]
-                        for (sx, sy) in cornerDefs {
-                            let cornerPt = CGPoint(x: cx + sx * hw, y: cy + sy * hh)
-                            if hypot(val.startLocation.x - cornerPt.x, val.startLocation.y - cornerPt.y) <= 26 {
-                                activeDrag = .resizeCorner(sel.id, signX: sx, signY: sy, center: sel.center)
+                        let corners = [
+                            CGPoint(x: cx - hw, y: cy - hh),
+                            CGPoint(x: cx + hw, y: cy - hh),
+                            CGPoint(x: cx - hw, y: cy + hh),
+                            CGPoint(x: cx + hw, y: cy + hh)
+                        ]
+                        for cPt in corners {
+                            if hypot(val.startLocation.x - cPt.x, val.startLocation.y - cPt.y) <= 28 {
+                                activeDrag = .resizeCorner(sel.id, center: sel.center)
                                 return
                             }
                         }
                     }
 
-                    // 2. Kiểm tra chạm vào bất kỳ vòng tròn / vùng vẽ tay nào (duyệt ngược để ưu tiên vùng trên)
-                    let startNx = (val.startLocation.x - rect.minX) / max(1, rect.width)
-                    let startNy = (val.startLocation.y - rect.minY) / max(1, rect.height)
+                    // 2. Kiểm tra chạm vào bất kỳ vòng tròn / vùng vẽ tay nào
                     for region in engine.regions.reversed() {
-                        let dx = Float(startNx - (region.center.x + CGFloat(region.dispX)))
-                        let dy = Float(startNy - (region.center.y + CGFloat(region.dispY)))
+                        let dx = Float(startNormPt.x - region.center.x)
+                        let dy = Float(startNormPt.y - region.center.y)
                         let bound = region.boundaryRadius(dx: dx, dy: dy)
                         if hypot(dx, dy) <= bound * 1.15 {
                             engine.selectedRegionID = region.id
@@ -330,13 +481,13 @@ struct PhotoMotionView: View {
                     return
                 }
 
-                // Tiếp tục xử lý drag hiện tại
+                // Tiếp tục drag
                 switch activeDrag {
                 case .none:
                     break
                 case .drawFreehand:
                     if let last = drawingPoints.last {
-                        if hypot(last.x - nx, last.y - ny) > 0.012 {
+                        if hypot(last.x - normPt.x, last.y - normPt.y) > 0.012 {
                             drawingPoints.append(normPt)
                         }
                     } else {
@@ -361,12 +512,22 @@ struct PhotoMotionView: View {
                         }
                     }
                     engine.regions[idx].center = newCenter
-                case .resizeCorner(let id, _, _, let center):
+                case .resizeCorner(let id, let center):
                     guard let idx = engine.regions.firstIndex(where: { $0.id == id }) else { return }
-                    let newRx = min(0.45, max(0.04, abs(nx - center.x)))
-                    let newRy = min(0.45, max(0.04, abs(ny - center.y)))
-                    engine.regions[idx].radiusX = newRx
-                    engine.regions[idx].radiusY = newRy
+                    engine.regions[idx].radiusX = min(0.45, max(0.04, abs(normPt.x - center.x)))
+                    engine.regions[idx].radiusY = min(0.45, max(0.04, abs(normPt.y - center.y)))
+                case .moveFaceLandmark(let target, let startPt, let startNorm):
+                    guard !engine.faces.isEmpty else { return }
+                    let nx = min(0.96, max(0.04, startPt.x + (normPt.x - startNorm.x)))
+                    let ny = min(0.96, max(0.04, startPt.y + (normPt.y - startNorm.y)))
+                    switch target {
+                    case .leftEye:
+                        engine.faces[0].leftEyeCenter = CGPoint(x: nx, y: ny)
+                    case .rightEye:
+                        engine.faces[0].rightEyeCenter = CGPoint(x: nx, y: ny)
+                    case .mouth:
+                        engine.faces[0].mouthCenter = CGPoint(x: nx, y: ny)
+                    }
                 }
             }
             .onEnded { _ in
@@ -409,14 +570,13 @@ struct PhotoMotionView: View {
                 case .export: exportTab
                 }
             }
-            .frame(minHeight: 165)
+            .frame(minHeight: 170)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .background(Color(white: 0.08).ignoresSafeArea(edges: .bottom))
     }
 
-    /// Binding an toàn theo UUID để tránh crash Index out of range khi xóa vùng cuối cùng
     private func safeRegionBinding(
         id: UUID,
         get: @escaping (MotionRegion) -> Float,
@@ -424,7 +584,7 @@ struct PhotoMotionView: View {
     ) -> Binding<Float> {
         Binding(
             get: {
-                guard let r = engine.regions.first(where: { $0.id == id }) else { return 0.5 }
+                guard let r = engine.regions.first(where: { $0.id == id }) else { return 0.13 }
                 return get(r)
             },
             set: { newVal in
@@ -435,7 +595,7 @@ struct PhotoMotionView: View {
     }
 
     private var regionsTab: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 9) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button {
@@ -484,50 +644,37 @@ struct PhotoMotionView: View {
             }
 
             if let selID = engine.selectedRegionID,
-               let selected = engine.regions.first(where: { $0.id == selID }) {
-                if selected.kind == .circle {
-                    sliderRow(
-                        title: "Kích thước",
-                        value: safeRegionBinding(
-                            id: selID,
-                            get: { Float($0.radiusX) },
-                            set: { region, v in
-                                let ratio = region.radiusY / max(0.01, region.radiusX)
-                                region.radiusX = CGFloat(v)
-                                region.radiusY = min(0.45, max(0.04, CGFloat(v) * ratio))
-                            }
-                        ),
-                        range: 0.04...0.40,
-                        label: "\(Int(selected.radiusX * 100))%"
-                    )
-                }
+               let selected = engine.regions.first(where: { $0.id == selID }),
+               selected.kind == .circle {
                 sliderRow(
-                    title: "Độ đàn hồi",
+                    title: "Kích thước vùng",
                     value: safeRegionBinding(
                         id: selID,
-                        get: { $0.elasticity },
-                        set: { $0.elasticity = $1 }
+                        get: { Float($0.radiusX) },
+                        set: { region, v in
+                            let ratio = region.radiusY / max(0.01, region.radiusX)
+                            region.radiusX = CGFloat(v)
+                            region.radiusY = min(0.45, max(0.04, CGFloat(v) * ratio))
+                        }
                     ),
-                    range: 0.15...1.0,
-                    label: "\(Int(selected.elasticity * 100))%"
+                    range: 0.04...0.40,
+                    label: "\(Int(selected.radiusX * 100))%"
                 )
-                sliderRow(
-                    title: "Độ mượt viền",
-                    value: safeRegionBinding(
-                        id: selID,
-                        get: { $0.softness },
-                        set: { $0.softness = $1 }
-                    ),
-                    range: 0.1...1.0,
-                    label: "\(Int(selected.softness * 100))%"
-                )
-            } else {
-                Text("Chạm vào vòng tròn (hoặc 4 góc để kéo kích thước) hoặc bấm Thêm vòng tròn / Vẽ tay.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.vertical, 16)
             }
+
+            // Đàn hồi & độ mượt viền đồng bộ cho TẤT CẢ vòng tròn
+            sliderRow(
+                title: "Độ đàn hồi (Tất cả)",
+                value: $engine.settings.elasticity,
+                range: 0.15...1.0,
+                label: "\(Int(engine.settings.elasticity * 100))%"
+            )
+            sliderRow(
+                title: "Độ mượt viền",
+                value: $engine.settings.softness,
+                range: 0.1...1.0,
+                label: "\(Int(engine.settings.softness * 100))%"
+            )
         }
     }
 
@@ -540,7 +687,7 @@ struct PhotoMotionView: View {
             }
             .pickerStyle(.segmented)
 
-            if engine.settings.driveMode != .sensor {
+            if engine.settings.driveMode == .auto || engine.settings.driveMode == .hybrid {
                 Picker("Kiểu tự động", selection: $engine.settings.autoPattern) {
                     ForEach(MotionAutoPattern.allCases) { p in
                         Text(p.rawValue).tag(p)
@@ -549,36 +696,64 @@ struct PhotoMotionView: View {
                 .pickerStyle(.segmented)
             }
 
-            sliderRow(
-                title: "Rung nhiều / ít",
-                value: $engine.settings.intensity,
-                range: 0.1...2.0,
-                label: String(format: "%.1fx", engine.settings.intensity)
-            )
-            sliderRow(
-                title: "Nhanh / chậm",
-                value: $engine.settings.speed,
-                range: 0.25...3.0,
-                label: String(format: "%.1fx", engine.settings.speed)
-            )
+            if engine.settings.driveMode != .off {
+                sliderRow(
+                    title: "Rung nhiều / ít",
+                    value: $engine.settings.intensity,
+                    range: 0.1...2.0,
+                    label: String(format: "%.1fx", engine.settings.intensity)
+                )
+                sliderRow(
+                    title: "Nhanh / chậm",
+                    value: $engine.settings.speed,
+                    range: 0.25...3.0,
+                    label: String(format: "%.1fx", engine.settings.speed)
+                )
+            } else {
+                Text("Đã tắt rung vùng. Chỉ giữ hiệu ứng Mặt & Tóc.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.vertical, 14)
+            }
         }
     }
 
     private var faceTab: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 9) {
-                HStack {
+                HStack(spacing: 8) {
                     Text(engine.isDetectingFaces
-                         ? "Đang nhận diện khuôn mặt..."
-                         : (engine.faces.isEmpty ? "Chưa thấy mặt (Gió tóc vẫn chạy)" : "Đã nhận diện \(engine.faces.count) khuôn mặt"))
+                         ? "Đang nhận diện..."
+                         : (engine.faces.isEmpty ? "Chưa thấy mặt" : "Đã nhận diện \(engine.faces.count) mặt"))
                         .font(.caption)
                         .foregroundColor(engine.faces.isEmpty ? .orange : .green)
+
                     Spacer()
+
+                    Button {
+                        engine.ensureEditableFaceFeature()
+                        if let f = engine.faces.first {
+                            eyeZoomAnchor = CGPoint(
+                                x: (f.leftEyeCenter.x + f.rightEyeCenter.x) * 0.5,
+                                y: (f.leftEyeCenter.y + f.rightEyeCenter.y) * 0.5 + 0.04
+                            )
+                        }
+                        isCalibratingEyes.toggle()
+                    } label: {
+                        Label(isCalibratingEyes ? "Thu nhỏ lại" : "Chỉnh vị trí 2 mắt", systemImage: "viewfinder")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(isCalibratingEyes ? Color.cyan : Color.white.opacity(0.16))
+                            .foregroundColor(isCalibratingEyes ? .black : .cyan)
+                            .clipShape(Capsule())
+                    }
+
                     Button("Quét lại") {
                         engine.detectFaces()
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(.cyan)
+                    .foregroundColor(.white.opacity(0.85))
                 }
 
                 Toggle("Chớp mắt tự nhiên", isOn: $engine.settings.enableBlink)
@@ -600,22 +775,28 @@ struct PhotoMotionView: View {
                     )
                 }
 
-                Toggle("Môi mỉm cười", isOn: $engine.settings.enableSmile)
+                Toggle("Mỉm cười nhẹ (tự lặp)", isOn: $engine.settings.enableSmile)
                     .font(.subheadline)
                     .foregroundColor(.white)
 
                 if engine.settings.enableSmile {
                     sliderRow(
-                        title: "Độ rộng cười",
+                        title: "Mức độ cười",
                         value: $engine.settings.smileIntensity,
-                        range: 0.15...1.3,
+                        range: 0.15...1.0,
                         label: "\(Int(engine.settings.smileIntensity * 100))%"
+                    )
+                    sliderRow(
+                        title: "Chu kỳ cười",
+                        value: $engine.settings.smileInterval,
+                        range: 2.5...8.0,
+                        label: String(format: "%.1fs", engine.settings.smileInterval)
                     )
                 }
 
                 Divider().background(Color.white.opacity(0.2))
 
-                Toggle("Gió thổi nhẹ tóc bay", isOn: $engine.settings.enableWind)
+                Toggle("VFX Sợi tóc con bay nhẹ", isOn: $engine.settings.enableWind)
                     .font(.subheadline)
                     .foregroundColor(.white)
 
@@ -627,6 +808,15 @@ struct PhotoMotionView: View {
                     }
                     .pickerStyle(.segmented)
 
+                    sliderRow(
+                        title: "Số sợi tóc",
+                        value: Binding(
+                            get: { Float(engine.settings.windStrandCount) },
+                            set: { engine.settings.windStrandCount = Int($0.rounded()) }
+                        ),
+                        range: 3...14,
+                        label: "\(engine.settings.windStrandCount) sợi"
+                    )
                     sliderRow(
                         title: "Độ mạnh gió",
                         value: $engine.settings.windIntensity,
@@ -642,7 +832,7 @@ struct PhotoMotionView: View {
                 }
             }
         }
-        .frame(maxHeight: 200)
+        .frame(maxHeight: 205)
     }
 
     private var exportTab: some View {
@@ -716,13 +906,13 @@ struct PhotoMotionView: View {
             Text(title)
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.85))
-                .frame(width: 96, alignment: .leading)
+                .frame(width: 112, alignment: .leading)
             Slider(value: value, in: range)
                 .tint(.cyan)
             Text(label)
                 .font(.caption.monospacedDigit())
                 .foregroundColor(.cyan)
-                .frame(width: 44, alignment: .trailing)
+                .frame(width: 48, alignment: .trailing)
         }
     }
 
