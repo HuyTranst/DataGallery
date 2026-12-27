@@ -197,6 +197,13 @@ struct FaceMotionFeature: Identifiable, Codable {
     var mouthAngle: Float
 }
 
+struct HairCluster: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var anchor: CGPoint
+    var rotation: Float = 0
+    var strandCount: Int = 80
+}
+
 struct MotionSettings: Codable {
     var driveMode: MotionDriveMode = .hybrid
     var autoPattern: MotionAutoPattern = .jogging
@@ -220,16 +227,25 @@ struct MotionSettings: Codable {
     var breathingIntensity: Float = 0.65 // 0.1 ... 1.5
     var breathingSpeed: Float = 1.0      // 0.5 ... 2.0
 
-    // VFX sợi tóc con màu đen bay nhẹ (tối đa 100 sợi mỗi bên = 200 sợi)
+    // VFX sợi tóc con màu đen bay nhẹ (nhiều cụm tóc có thể kéo & xoay, tối đa 7 cụm)
     var enableWind: Bool = false
-    var windStrandCount: Int = 120   // 20 ... 200 sợi (chia đều 2 bên)
+    var windStrandCount: Int = 120   // tổng số sợi mặc định
     var windIntensity: Float = 0.65  // 0.1 ... 1.5
     var windSpeed: Float = 1.0       // 0.3 ... 2.5
     var windDirection: WindDirection = .right
-    var leftHairAnchor: CGPoint = CGPoint(x: 0.32, y: 0.28)
-    var rightHairAnchor: CGPoint = CGPoint(x: 0.68, y: 0.28)
-    var leftHairRotation: Float = 0
-    var rightHairRotation: Float = 0
+    var hairClusters: [HairCluster] = [
+        HairCluster(anchor: CGPoint(x: 0.32, y: 0.28), rotation: 0, strandCount: 80),
+        HairCluster(anchor: CGPoint(x: 0.68, y: 0.28), rotation: 0, strandCount: 80)
+    ]
+
+    // 6 Kỹ xảo VFX phần cứng Metal
+    var vfxFog: Bool = false
+    var vfxLeaves: Bool = false
+    var vfxSunClouds: Bool = false
+    var vfxFlash: Bool = false
+    var vfxSnow: Bool = false
+    var vfxRain: Bool = false
+    var vfxIntensity: Float = 0.85   // 0.2 ... 1.5
 
     var exportDuration: Double = 6.0 // giây
 
@@ -239,7 +255,9 @@ struct MotionSettings: Codable {
         case enableSmile, smileIntensity, smileInterval
         case enableBreathing, breathingIntensity, breathingSpeed
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
-        case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation, exportDuration
+        case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation
+        case hairClusters, vfxFog, vfxLeaves, vfxSunClouds, vfxFlash, vfxSnow, vfxRain, vfxIntensity
+        case exportDuration
     }
 
     init() {}
@@ -266,11 +284,61 @@ struct MotionSettings: Codable {
         windIntensity = try c.decodeIfPresent(Float.self, forKey: .windIntensity) ?? 0.65
         windSpeed = try c.decodeIfPresent(Float.self, forKey: .windSpeed) ?? 1.0
         windDirection = try c.decodeIfPresent(WindDirection.self, forKey: .windDirection) ?? .right
-        leftHairAnchor = try c.decodeIfPresent(CGPoint.self, forKey: .leftHairAnchor) ?? CGPoint(x: 0.32, y: 0.28)
-        rightHairAnchor = try c.decodeIfPresent(CGPoint.self, forKey: .rightHairAnchor) ?? CGPoint(x: 0.68, y: 0.28)
-        leftHairRotation = try c.decodeIfPresent(Float.self, forKey: .leftHairRotation) ?? 0
-        rightHairRotation = try c.decodeIfPresent(Float.self, forKey: .rightHairRotation) ?? 0
+
+        if let clusters = try c.decodeIfPresent([HairCluster].self, forKey: .hairClusters), !clusters.isEmpty {
+            hairClusters = clusters
+        } else {
+            let la = try c.decodeIfPresent(CGPoint.self, forKey: .leftHairAnchor) ?? CGPoint(x: 0.32, y: 0.28)
+            let ra = try c.decodeIfPresent(CGPoint.self, forKey: .rightHairAnchor) ?? CGPoint(x: 0.68, y: 0.28)
+            let lr = try c.decodeIfPresent(Float.self, forKey: .leftHairRotation) ?? 0
+            let rr = try c.decodeIfPresent(Float.self, forKey: .rightHairRotation) ?? 0
+            hairClusters = [
+                HairCluster(anchor: la, rotation: lr, strandCount: 80),
+                HairCluster(anchor: ra, rotation: rr, strandCount: 80)
+            ]
+        }
+
+        vfxFog = try c.decodeIfPresent(Bool.self, forKey: .vfxFog) ?? false
+        vfxLeaves = try c.decodeIfPresent(Bool.self, forKey: .vfxLeaves) ?? false
+        vfxSunClouds = try c.decodeIfPresent(Bool.self, forKey: .vfxSunClouds) ?? false
+        vfxFlash = try c.decodeIfPresent(Bool.self, forKey: .vfxFlash) ?? false
+        vfxSnow = try c.decodeIfPresent(Bool.self, forKey: .vfxSnow) ?? false
+        vfxRain = try c.decodeIfPresent(Bool.self, forKey: .vfxRain) ?? false
+        vfxIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxIntensity) ?? 0.85
         exportDuration = try c.decodeIfPresent(Double.self, forKey: .exportDuration) ?? 6.0
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(driveMode, forKey: .driveMode)
+        try c.encode(autoPattern, forKey: .autoPattern)
+        try c.encode(intensity, forKey: .intensity)
+        try c.encode(speed, forKey: .speed)
+        try c.encode(elasticity, forKey: .elasticity)
+        try c.encode(softness, forKey: .softness)
+        try c.encode(enableBlink, forKey: .enableBlink)
+        try c.encode(blinkInterval, forKey: .blinkInterval)
+        try c.encode(blinkStrength, forKey: .blinkStrength)
+        try c.encode(enableSmile, forKey: .enableSmile)
+        try c.encode(smileIntensity, forKey: .smileIntensity)
+        try c.encode(smileInterval, forKey: .smileInterval)
+        try c.encode(enableBreathing, forKey: .enableBreathing)
+        try c.encode(breathingIntensity, forKey: .breathingIntensity)
+        try c.encode(breathingSpeed, forKey: .breathingSpeed)
+        try c.encode(enableWind, forKey: .enableWind)
+        try c.encode(windStrandCount, forKey: .windStrandCount)
+        try c.encode(windIntensity, forKey: .windIntensity)
+        try c.encode(windSpeed, forKey: .windSpeed)
+        try c.encode(windDirection, forKey: .windDirection)
+        try c.encode(hairClusters, forKey: .hairClusters)
+        try c.encode(vfxFog, forKey: .vfxFog)
+        try c.encode(vfxLeaves, forKey: .vfxLeaves)
+        try c.encode(vfxSunClouds, forKey: .vfxSunClouds)
+        try c.encode(vfxFlash, forKey: .vfxFlash)
+        try c.encode(vfxSnow, forKey: .vfxSnow)
+        try c.encode(vfxRain, forKey: .vfxRain)
+        try c.encode(vfxIntensity, forKey: .vfxIntensity)
+        try c.encode(exportDuration, forKey: .exportDuration)
     }
 }
 
@@ -387,8 +455,11 @@ struct MotionFrameUniforms {
     var windTime: Float
     var windAmount: Float
     var windDir: Float
-    var padding: Float = 0
+    var vfxTime: Float
     var hairColor: SIMD4<Float>
+    var vfxFlags: SIMD4<Float>  // x: fog, y: sunClouds, z: flash, w: snow
+    var vfxExtra: SIMD2<Float>  // x: rain, y: vfxIntensity
+    var padding: SIMD2<Float> = .zero
 }
 
 // MARK: - Metal Shader Source (Pass 1: Warp + Blink/Smile/Breath, Pass 2: Instanced 200 Hair Strands)
@@ -444,8 +515,11 @@ struct MotionFrameUniforms {
     float windTime;
     float windAmount;
     float windDir;
-    float padding;
+    float vfxTime;
     float4 hairColor;
+    float4 vfxFlags; // x: fog, y: sunClouds, z: flash, w: snow
+    float2 vfxExtra; // x: rain, y: vfxIntensity
+    float2 padding;
 };
 
 struct VertexOut {
@@ -456,6 +530,13 @@ struct VertexOut {
 struct HairVertexOut {
     float4 position [[position]];
     float2 strandUV; // x: dọc chiều dài [0..1], y: ngang [-1..1]
+    float opacity;
+};
+
+struct LeafVertexOut {
+    float4 position [[position]];
+    float2 leafUV;   // [-1..1]
+    float3 tint;
     float opacity;
 };
 
@@ -493,6 +574,34 @@ inline float samplePolarRadius(constant float *polarTable, int regionIdx, float2
     float frac = degF - floor(degF);
     int base = regionIdx * 360;
     return mix(polarTable[base + i0], polarTable[base + i1], frac);
+}
+
+inline float hash21(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+inline float noise2D(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+inline float fbmNoise(float2 p) {
+    float v = 0.0;
+    float amp = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += amp * noise2D(p);
+        p = p * 2.03 + float2(17.1, 31.7);
+        amp *= 0.5;
+    }
+    return v;
 }
 
 fragment float4 motionFragmentShader(
@@ -618,7 +727,106 @@ fragment float4 motionFragmentShader(
         }
     }
 
-    return sourceTexture.sample(texSampler, clamp(sampleUV, float2(0.001), float2(0.999)));
+    float4 baseCol = sourceTexture.sample(texSampler, clamp(sampleUV, float2(0.001), float2(0.999)));
+    float3 rgb = baseCol.rgb;
+    float vt = uniforms.vfxTime;
+    float vInt = uniforms.vfxExtra.y;
+
+    // 4. VFX: Nắng chiếu xuống khi mây bay qua & hết nắng lặp lại
+    if (uniforms.vfxFlags.y > 0.5) {
+        // Chu kỳ mây bay qua ~7 giây: lúc quang mây tia nắng chiếu xuống rực rỡ, lúc mây che nắng tắt dịu
+        float cloudCycle = sin(vt * 0.9 - uv.x * 1.4) * 0.5 + 0.5;
+        float sunOpen = smoothstep(0.25, 0.80, cloudCycle);
+        float2 sunOrigin = float2(0.18, -0.08);
+        float2 toSun = uv - sunOrigin;
+        float rayAng = atan2(toSun.y, toSun.x);
+        float rays = pow(0.5 + 0.5 * sin(rayAng * 14.0 + vt * 0.5), 2.5) * 0.65
+                   + pow(0.5 + 0.5 * cos(rayAng * 23.0 - vt * 0.3), 3.0) * 0.35;
+        float distFade = (1.0 - smoothstep(0.15, 1.15, length(toSun))) * (1.0 - smoothstep(0.55, 1.0, uv.y));
+        float3 sunGlow = float3(1.0, 0.90, 0.68) * (rays * distFade * sunOpen * 0.42 * vInt);
+        // Khi mây che -> hơi dịu ánh sáng nhẹ để thấy rõ hiệu ứng hết nắng -> có nắng lặp lại
+        float cloudShade = mix(0.86, 1.06, sunOpen);
+        rgb = clamp(rgb * cloudShade + sunGlow, 0.0, 1.0);
+    }
+
+    // 5. VFX: Khói sương mù dịch chuyển (FBM mist)
+    if (uniforms.vfxFlags.x > 0.5) {
+        float2 mistUV = float2(uv.x * 3.2 - vt * 0.22, uv.y * 2.4 + sin(vt * 0.35) * 0.12);
+        float n1 = fbmNoise(mistUV);
+        float n2 = fbmNoise(mistUV * 1.8 + float2(vt * 0.16, -vt * 0.08));
+        float mist = smoothstep(0.32, 0.85, n1 * 0.65 + n2 * 0.35);
+        float heightMask = smoothstep(0.15, 0.95, uv.y) * 0.85 + 0.15;
+        float fogAlpha = clamp(mist * heightMask * 0.52 * vInt, 0.0, 0.68);
+        rgb = mix(rgb, float3(0.88, 0.92, 0.96), fogAlpha);
+    }
+
+    // 6. VFX: Mưa rơi (nhiều lớp hạt mưa xiên tốc độ cao)
+    if (uniforms.vfxExtra.x > 0.5) {
+        float rainSum = 0.0;
+        for (int layer = 0; layer < 2; layer++) {
+            float scale = (layer == 0) ? 28.0 : 46.0;
+            float spd = (layer == 0) ? 4.8 : 3.4;
+            float2 rUV = float2(uv.x * aspect + uv.y * 0.16, uv.y);
+            rUV.x *= scale;
+            rUV.y *= scale * 0.16;
+            rUV.y -= vt * spd;
+            float2 cell = floor(rUV);
+            float2 f = fract(rUV);
+            float rnd = hash21(cell + float(layer) * 19.0);
+            if (rnd > 0.78) {
+                float xOff = fract(rnd * 13.7) * 0.6 + 0.2;
+                float streak = exp(-pow((f.x - xOff) * 18.0, 2.0)) * smoothstep(0.0, 0.25, f.y) * (1.0 - smoothstep(0.65, 1.0, f.y));
+                rainSum += streak * ((layer == 0) ? 0.55 : 0.32);
+            }
+        }
+        rgb = clamp(rgb + float3(0.78, 0.88, 1.0) * (rainSum * vInt * 0.65), 0.0, 1.0);
+    }
+
+    // 7. VFX: Tuyết rơi (nhiều tầng bông tuyết mềm bay lất phất)
+    if (uniforms.vfxFlags.w > 0.5) {
+        float snowSum = 0.0;
+        for (int layer = 0; layer < 3; layer++) {
+            float scale = (layer == 0) ? 9.0 : ((layer == 1) ? 16.0 : 25.0);
+            float spd = (layer == 0) ? 0.75 : ((layer == 1) ? 0.52 : 0.35);
+            float2 sUV = float2(uv.x * aspect, uv.y) * scale;
+            sUV.y -= vt * spd;
+            sUV.x += sin(vt * (0.9 + float(layer) * 0.3) + floor(sUV.y) * 0.8) * 0.45;
+            float2 cell = floor(sUV);
+            float2 f = fract(sUV) - 0.5;
+            float rnd = hash21(cell + float(layer) * 37.0);
+            if (rnd > 0.80) {
+                float2 jitter = float2(fract(rnd * 17.3) - 0.5, fract(rnd * 31.1) - 0.5) * 0.45;
+                float d = length(f - jitter);
+                float radius = (layer == 0) ? 0.17 : ((layer == 1) ? 0.13 : 0.10);
+                float flake = 1.0 - smoothstep(radius * 0.25, radius, d);
+                snowSum += flake * ((layer == 0) ? 0.85 : 0.60);
+            }
+        }
+        rgb = clamp(rgb + float3(0.95, 0.97, 1.0) * (snowSum * vInt * 0.85), 0.0, 1.0);
+    }
+
+    // 8. VFX: Phóng viên chụp hình nhá đèn flash liên tục từ nhiều góc
+    if (uniforms.vfxFlags.z > 0.5) {
+        float flashGlow = 0.0;
+        for (int k = 0; k < 3; k++) {
+            float period = (k == 0) ? 1.75 : ((k == 1) ? 2.35 : 3.10);
+            float phase = fmod(vt + float(k) * 0.62, period);
+            float pulse = exp(-phase * 18.0) * step(phase, 0.24);
+            if (pulse > 0.01) {
+                float2 fPos = (k == 0) ? float2(0.14, 0.62) : ((k == 1) ? float2(0.86, 0.52) : float2(0.26, 0.84));
+                float2 df = float2((uv.x - fPos.x) * aspect, uv.y - fPos.y);
+                float d = length(df);
+                float core = exp(-d * 5.2);
+                // Tia sao chớp ống kính
+                float star = exp(-abs(df.x) * 32.0) * exp(-abs(df.y) * 4.5)
+                           + exp(-abs(df.y) * 32.0) * exp(-abs(df.x) * 4.5);
+                flashGlow += pulse * (0.24 + core * 0.95 + star * 0.45);
+            }
+        }
+        rgb = clamp(rgb + float3(0.92, 0.96, 1.0) * (flashGlow * vInt), 0.0, 1.0);
+    }
+
+    return float4(rgb, baseCol.a);
 }
 
 // Pass 2: Render hàng trăm sợi tóc con VFX bằng Metal Instanced Triangle Strip (60 FPS siêu mượt)
@@ -685,6 +893,82 @@ fragment float4 hairStrandFragmentShader(
 
     return float4(uniforms.hairColor.rgb, alpha);
 }
+
+// Pass 3: VFX Lá rơi (Lá thật với hình dáng lá nhọn, gân lá & xoay lật 3D tự nhiên)
+vertex LeafVertexOut fallingLeafVertexShader(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant MotionFrameUniforms &uniforms [[buffer(0)]]
+) {
+    float2 quad[4] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0)
+    };
+    float fi = float(iid);
+    float r1 = fract(sin(fi * 12.9898 + 1.23) * 43758.5453);
+    float r2 = fract(sin(fi * 78.233 + 4.56) * 23421.6312);
+    float r3 = fract(sin(fi * 45.164 + 7.89) * 19283.4712);
+
+    float t = uniforms.vfxTime;
+    float speed = 0.14 + r1 * 0.14;
+    float progress = fract(r2 + t * speed);
+    float y = -0.10 + progress * 1.20;
+    float sway = sin(t * (1.4 + r3 * 1.2) + fi * 1.7) * (0.04 + r1 * 0.05);
+    float x = fract(r3 + t * 0.025 * (r1 - 0.35)) + sway;
+
+    // Xoay 2D + lật 3D theo trục ngang khi lá rơi
+    float spin = t * (1.5 + r2 * 2.2) + fi * 2.1;
+    float flip3D = 0.38 + 0.62 * abs(cos(t * (2.0 + r1 * 1.8) + fi));
+    float size = 0.017 + r2 * 0.018;
+
+    float2 local = quad[vid];
+    local.x *= flip3D;
+    float cs = cos(spin), sn = sin(spin);
+    float2 rotLocal = float2(local.x * cs - local.y * sn, local.x * sn + local.y * cs);
+
+    float aspect = uniforms.imageSize.x / max(1.0, uniforms.imageSize.y);
+    float2 uvPos = float2(x + (rotLocal.x * size) / aspect, y + rotLocal.y * size);
+    float2 ndc = float2(uvPos.x * 2.0 - 1.0, 1.0 - uvPos.y * 2.0);
+
+    // Màu lá thu tự nhiên (vàng cam, đỏ nâu, xanh rêu ấm)
+    float3 leafColors[4] = {
+        float3(0.84, 0.48, 0.14),
+        float3(0.78, 0.24, 0.16),
+        float3(0.88, 0.68, 0.18),
+        float3(0.46, 0.54, 0.22)
+    };
+
+    LeafVertexOut out;
+    out.position = float4(ndc, 0.0, 1.0);
+    out.leafUV = quad[vid];
+    out.tint = leafColors[iid % 4];
+    out.opacity = (0.72 + 0.28 * r1) * min(1.0, uniforms.vfxExtra.y);
+    return out;
+}
+
+fragment float4 fallingLeafFragmentShader(LeafVertexOut in [[stage_in]]) {
+    float2 p = in.leafUV;
+    // Cuống lá phía dưới
+    if (p.y < -0.58 && p.y > -0.95 && abs(p.x - 0.04 * p.y) < 0.055) {
+        return float4(in.tint * 0.65, in.opacity);
+    }
+    // Hình dáng thân lá thuôn nhọn 2 đầu hơi cong tự nhiên
+    float yShift = (p.y - 0.08) / 0.72;
+    if (abs(yShift) > 1.0) discard_fragment();
+    float halfWidth = 0.58 * pow(max(0.0, 1.0 - yShift * yShift), 0.68);
+    float curveX = p.x - 0.08 * sin(yShift * 2.4);
+    float distEdge = abs(curveX) / max(0.01, halfWidth);
+    if (distEdge > 1.0) discard_fragment();
+
+    // Đường gân lá ở giữa & đổ bóng 2 nửa lá cho cảm giác lá thật
+    float midrib = exp(-abs(curveX) * 26.0);
+    float halfShade = (curveX > 0.0) ? 1.06 : 0.88;
+    float edgeAA = 1.0 - smoothstep(0.82, 1.0, distEdge);
+    float3 col = clamp(in.tint * halfShade * (1.0 - 0.20 * midrib), 0.0, 1.0);
+    return float4(col, in.opacity * edgeAA);
+}
 """
 
 // MARK: - CoreMotion + Physics + Metal Renderer Engine
@@ -693,13 +977,11 @@ fragment float4 hairStrandFragmentShader(
 final class PhotoMotionEngine: ObservableObject {
     @Published var regions: [MotionRegion] = []
     @Published var selectedRegionID: UUID?
+    @Published var selectedHairClusterID: UUID?
     @Published var faces: [FaceMotionFeature] = []
     @Published var settings = MotionSettings() {
         didSet {
-            if oldValue.leftHairAnchor != settings.leftHairAnchor ||
-               oldValue.rightHairAnchor != settings.rightHairAnchor ||
-               oldValue.leftHairRotation != settings.leftHairRotation ||
-               oldValue.rightHairRotation != settings.rightHairRotation {
+            if oldValue.hairClusters != settings.hairClusters || oldValue.windStrandCount != settings.windStrandCount {
                 rebuildHairStrands()
             }
         }
@@ -727,6 +1009,7 @@ final class PhotoMotionEngine: ObservableObject {
     private let commandQueue: MTLCommandQueue?
     private var pipelineState: MTLRenderPipelineState?
     private var hairPipelineState: MTLRenderPipelineState?
+    private var leafPipelineState: MTLRenderPipelineState?
     private var sourceTexture: MTLTexture?
     private var polarBuffer: MTLBuffer?
     private var strandBuffer: MTLBuffer?
@@ -791,8 +1074,24 @@ final class PhotoMotionEngine: ObservableObject {
             hairPipelineState = try? device.makeRenderPipelineState(descriptor: hDesc)
         }
 
+        if let lvFunc = library.makeFunction(name: "fallingLeafVertexShader"),
+           let lfFunc = library.makeFunction(name: "fallingLeafFragmentShader") {
+            let lDesc = MTLRenderPipelineDescriptor()
+            lDesc.vertexFunction = lvFunc
+            lDesc.fragmentFunction = lfFunc
+            lDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            lDesc.colorAttachments[0].isBlendingEnabled = true
+            lDesc.colorAttachments[0].rgbBlendOperation = .add
+            lDesc.colorAttachments[0].alphaBlendOperation = .add
+            lDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+            lDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            lDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            lDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            leafPipelineState = try? device.makeRenderPipelineState(descriptor: lDesc)
+        }
+
         polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 16 * 360, options: .storageModeShared)
-        strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 200, options: .storageModeShared)
+        strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 700, options: .storageModeShared)
         sourceTexture = Self.makeBGRA8Texture(device: device, image: sourceImage)
     }
 
@@ -1044,14 +1343,16 @@ final class PhotoMotionEngine: ObservableObject {
                 self.faces = finalFaces
                 self.isDetectingFaces = false
                 if let first = finalFaces.first, !self.hasSavedPreset {
-                    self.settings.leftHairAnchor = CGPoint(
-                        x: max(0.05, first.faceBox.minX - first.faceBox.width * 0.05),
-                        y: max(0.05, first.faceBox.midY - first.faceBox.height * 0.10)
-                    )
-                    self.settings.rightHairAnchor = CGPoint(
-                        x: min(0.95, first.faceBox.maxX + first.faceBox.width * 0.05),
-                        y: max(0.05, first.faceBox.midY - first.faceBox.height * 0.10)
-                    )
+                    if self.settings.hairClusters.count >= 2 {
+                        self.settings.hairClusters[0].anchor = CGPoint(
+                            x: max(0.05, first.faceBox.minX - first.faceBox.width * 0.05),
+                            y: max(0.05, first.faceBox.midY - first.faceBox.height * 0.10)
+                        )
+                        self.settings.hairClusters[1].anchor = CGPoint(
+                            x: min(0.95, first.faceBox.maxX + first.faceBox.width * 0.05),
+                            y: max(0.05, first.faceBox.midY - first.faceBox.height * 0.10)
+                        )
+                    }
                 }
                 self.rebuildHairStrands()
             }
@@ -1063,36 +1364,61 @@ final class PhotoMotionEngine: ObservableObject {
         return x - floor(x)
     }
 
-    /// Tạo tối đa 200 sợi tóc con màu đen (100 sợi mỗi bên), phần dưới tách rời tự nhiên, bám theo 2 điểm neo có thể kéo tay
+    func addHairCluster() {
+        guard settings.hairClusters.count < 7 else { return }
+        let idx = settings.hairClusters.count
+        let offset = CGFloat(idx % 4) * 0.06
+        let cluster = HairCluster(
+            anchor: CGPoint(x: min(0.85, 0.38 + offset), y: min(0.75, 0.25 + offset)),
+            rotation: 0,
+            strandCount: 80
+        )
+        settings.hairClusters.append(cluster)
+        selectedHairClusterID = cluster.id
+    }
+
+    func deleteSelectedHairCluster() {
+        guard settings.hairClusters.count > 1, let id = selectedHairClusterID else { return }
+        selectedHairClusterID = nil
+        settings.hairClusters.removeAll { $0.id == id }
+        selectedHairClusterID = settings.hairClusters.first?.id
+    }
+
+    /// Tạo tối đa 100 sợi tóc con màu đen cho MỖI cụm tóc (tối đa 7 cụm = 700 sợi), phần dưới tách rời tự nhiên
     func rebuildHairStrands() {
         var strands: [HairStrandGPU] = []
         let faceH = Float(faces.first?.faceBox.height ?? 0.30)
         let scaleLen = max(0.55, min(1.45, faceH / 0.30))
+        let clusters = settings.hairClusters
+        guard !clusters.isEmpty else {
+            hairStrands = []
+            return
+        }
 
-        // Tạo 100 sợi bên trái + 100 sợi bên phải (đan xen thứ tự để khi giảm số lượng luôn cân đối 2 bên)
-        for pairIdx in 0..<100 {
-            for isRight in [false, true] {
-                let seed = pairIdx * 2 + (isRight ? 1 : 0) + 17
+        // Chia đều tổng số sợi hoặc tối đa 100 sợi/cụm (tối đa 700 sợi tổng)
+        let perCluster = min(100, max(10, settings.windStrandCount / max(1, min(2, clusters.count))))
+
+        for sIdx in 0..<perCluster {
+            for (cIdx, cluster) in clusters.enumerated() {
+                let seed = sIdx * 11 + cIdx * 97 + 17
                 let r1 = pseudoRand(seed * 3 + 1)
                 let r2 = pseudoRand(seed * 3 + 2)
                 let r3 = pseudoRand(seed * 3 + 3)
                 let r4 = pseudoRand(seed * 3 + 4)
 
-                let anchor = isRight ? settings.rightHairAnchor : settings.leftHairAnchor
-                let hairRot = isRight ? settings.rightHairRotation : settings.leftHairRotation
-                // Phân bố gốc sợi tóc dọc theo vùng thái dương -> tai -> vai, xoay theo góc của cụm tóc
-                let rawOffX = (r1 - 0.5) * 0.055 + (isRight ? 0.015 : -0.015) * r2
+                let isRightSide = cluster.anchor.x >= 0.5
+                let hairRot = cluster.rotation
+                let rawOffX = (r1 - 0.5) * 0.055 + (isRightSide ? 0.015 : -0.015) * r2
                 let rawOffY = (r2 - 0.35) * 0.14
                 let rc = cos(hairRot), rs = sin(hairRot)
                 let rootOffsetX = rawOffX * rc - rawOffY * rs
                 let rootOffsetY = rawOffX * rs + rawOffY * rc
-                let rx = Float(min(0.97, max(0.03, anchor.x + CGFloat(rootOffsetX))))
-                let ry = Float(min(0.97, max(0.03, anchor.y + CGFloat(rootOffsetY))))
+                let rx = Float(min(0.97, max(0.03, cluster.anchor.x + CGFloat(rootOffsetX))))
+                let ry = Float(min(0.97, max(0.03, cluster.anchor.y + CGFloat(rootOffsetY))))
 
-                // Hướng rủ xuống dưới (pi/2) cộng thêm góc xoay cụm tóc, phần ngọn tản rộng riêng từng sợi
-                let sideSign: Float = isRight ? -1.0 : 1.0
+                let sideSign: Float = isRightSide ? -1.0 : 1.0
                 let baseAngle = Float.pi * 0.5 + hairRot + sideSign * (0.05 + (r3 - 0.35) * 0.42)
-                let spread = (r4 - 0.5) * 0.55 + (isRight ? 0.10 : -0.10) * r1
+                let spread = (r4 - 0.5) * 0.55 + (isRightSide ? 0.10 : -0.10) * r1
                 let len = (0.09 + r3 * 0.15) * scaleLen
                 let thick: Float = 0.0008 + r4 * 0.0010
                 let curl = (r1 - 0.5) * 0.48
@@ -1362,10 +1688,21 @@ final class PhotoMotionEngine: ObservableObject {
             windTime: windTime,
             windAmount: settings.enableWind ? settings.windIntensity : 0,
             windDir: settings.windDirection.sign,
-            hairColor: blackHairColor
+            vfxTime: time,
+            hairColor: blackHairColor,
+            vfxFlags: SIMD4<Float>(
+                settings.vfxFog ? 1.0 : 0.0,
+                settings.vfxSunClouds ? 1.0 : 0.0,
+                settings.vfxFlash ? 1.0 : 0.0,
+                settings.vfxSnow ? 1.0 : 0.0
+            ),
+            vfxExtra: SIMD2<Float>(
+                settings.vfxRain ? 1.0 : 0.0,
+                settings.vfxIntensity
+            )
         )
 
-        // Pass 1: Background + Warp + Face + Breathing
+        // Pass 1: Background + Warp + Face + Breathing + Atmospheric VFX
         encoder.setRenderPipelineState(pipelineState)
         encoder.setFragmentTexture(sourceTexture, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
@@ -1377,8 +1714,8 @@ final class PhotoMotionEngine: ObservableObject {
         encoder.setFragmentBytes(faceArray, length: MemoryLayout<FaceMotionGPU>.stride * faceArray.count, index: 3)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
-        // Pass 2: VFX 200 sợi tóc con màu đen bay tự nhiên (Instanced Triangle Strip qua MTLBuffer)
-        let activeCount = settings.enableWind ? min(hairStrands.count, max(0, settings.windStrandCount)) : 0
+        // Pass 2: VFX Tóc con màu đen bay tự nhiên (lên tới 700 sợi qua MTLBuffer)
+        let activeCount = settings.enableWind ? min(hairStrands.count, 700) : 0
         if activeCount > 0, let hairPipelineState, let strandBuffer {
             let activeStrands = Array(hairStrands.prefix(activeCount))
             activeStrands.withUnsafeBytes { ptr in
@@ -1395,6 +1732,18 @@ final class PhotoMotionEngine: ObservableObject {
                 vertexStart: 0,
                 vertexCount: 24,
                 instanceCount: activeStrands.count
+            )
+        }
+
+        // Pass 3: VFX Lá rơi (Lá thật 3D flip)
+        if settings.vfxLeaves, let leafPipelineState {
+            encoder.setRenderPipelineState(leafPipelineState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
+            encoder.drawPrimitives(
+                type: .triangleStrip,
+                vertexStart: 0,
+                vertexCount: 4,
+                instanceCount: 48
             )
         }
     }

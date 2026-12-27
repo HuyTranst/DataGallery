@@ -108,6 +108,7 @@ private enum MotionEditorTab: String, CaseIterable, Identifiable {
     case regions = "Vùng"
     case physics = "Chuyển động"
     case face = "Mặt & Tóc"
+    case vfx = "Kỹ xảo VFX"
     case export = "Xuất MP4"
     var id: String { rawValue }
 }
@@ -126,8 +127,8 @@ private enum ActiveCanvasDrag {
     case resizeCorner(UUID, center: CGPoint, rotation: Float)
     case rotateRegion(UUID, centerView: CGPoint)
     case moveFaceLandmark(EyeCalibTarget, startPoint: CGPoint, startLocation: CGPoint)
-    case moveHairAnchor(isRight: Bool, startAnchor: CGPoint, startLocation: CGPoint)
-    case rotateHairAnchor(isRight: Bool, anchorView: CGPoint)
+    case moveHairCluster(UUID, startAnchor: CGPoint, startLocation: CGPoint)
+    case rotateHairCluster(UUID, anchorView: CGPoint)
 }
 
 /// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
@@ -508,33 +509,44 @@ struct PhotoMotionView: View {
                 }
             }
 
-            // Hiển thị 2 điểm neo kéo tay + tay cầm xoay cho 2 cụm tóc con khi đang bật VFX tóc bay
+            // Hiển thị toàn bộ các cụm tóc con (kéo chấm cam để di chuyển, kéo chấm vàng để xoay góc)
             if engine.settings.enableWind {
-                let items: [(CGPoint, Float)] = [
-                    (engine.settings.leftHairAnchor, engine.settings.leftHairRotation),
-                    (engine.settings.rightHairAnchor, engine.settings.rightHairRotation)
-                ]
-                for (a, rot) in items {
-                    let ax = rect.minX + a.x * rect.width
-                    let ay = rect.minY + a.y * rect.height
-                    // Tay cầm xoay nối với gốc tóc
-                    let rotAngle = Double(rot) + Double.pi * 0.5
-                    let handleX = ax + CGFloat(cos(rotAngle)) * 34
-                    let handleY = ay + CGFloat(sin(rotAngle)) * 34
-                    var stem = Path()
-                    stem.move(to: CGPoint(x: ax, y: ay))
-                    stem.addLine(to: CGPoint(x: handleX, y: handleY))
-                    context.stroke(stem, with: .color(.yellow), lineWidth: 1.5)
-
-                    let hr = CGRect(x: handleX - 8, y: handleY - 8, width: 16, height: 16)
-                    context.fill(Path(ellipseIn: hr), with: .color(.yellow))
-                    context.stroke(Path(ellipseIn: hr), with: .color(.black), lineWidth: 1.2)
-
-                    let r = CGRect(x: ax - 10, y: ay - 10, width: 20, height: 20)
-                    context.fill(Path(ellipseIn: r), with: .color(Color.orange.opacity(0.9)))
-                    context.stroke(Path(ellipseIn: r), with: .color(.white), lineWidth: 1.8)
-                }
+                ForEachCompatHairOverlay(
+                    clusters: engine.settings.hairClusters,
+                    selectedID: engine.selectedHairClusterID,
+                    rect: rect,
+                    context: &context
+                )
             }
+        }
+    }
+
+    private func ForEachCompatHairOverlay(
+        clusters: [HairCluster],
+        selectedID: UUID?,
+        rect: CGRect,
+        context: inout GraphicsContext
+    ) {
+        for cluster in clusters {
+            let isSel = (cluster.id == selectedID)
+            let ax = rect.minX + cluster.anchor.x * rect.width
+            let ay = rect.minY + cluster.anchor.y * rect.height
+            let rotAngle = Double(cluster.rotation) + Double.pi * 0.5
+            let handleX = ax + CGFloat(cos(rotAngle)) * 34
+            let handleY = ay + CGFloat(sin(rotAngle)) * 34
+
+            var stem = Path()
+            stem.move(to: CGPoint(x: ax, y: ay))
+            stem.addLine(to: CGPoint(x: handleX, y: handleY))
+            context.stroke(stem, with: .color(.yellow), lineWidth: 1.5)
+
+            let hr = CGRect(x: handleX - 8, y: handleY - 8, width: 16, height: 16)
+            context.fill(Path(ellipseIn: hr), with: .color(.yellow))
+            context.stroke(Path(ellipseIn: hr), with: .color(.black), lineWidth: 1.2)
+
+            let r = CGRect(x: ax - 10, y: ay - 10, width: 20, height: 20)
+            context.fill(Path(ellipseIn: r), with: .color(isSel ? Color.orange : Color.orange.opacity(0.78)))
+            context.stroke(Path(ellipseIn: r), with: .color(isSel ? Color.cyan : Color.white), lineWidth: isSel ? 2.2 : 1.6)
         }
     }
 
@@ -644,36 +656,25 @@ struct PhotoMotionView: View {
                         }
                     }
 
-                    // 1b. Kiểm tra chạm vào tay cầm xoay hoặc chấm cam di chuyển của 2 cụm tóc con
+                    // 1b. Kiểm tra chạm vào tay cầm xoay hoặc chấm cam di chuyển của các cụm tóc con
                     if engine.settings.enableWind {
-                        let lPt = CGPoint(
-                            x: rect.minX + engine.settings.leftHairAnchor.x * rect.width,
-                            y: rect.minY + engine.settings.leftHairAnchor.y * rect.height
-                        )
-                        let lRotAng = Double(engine.settings.leftHairRotation) + Double.pi * 0.5
-                        let lRotHandle = CGPoint(x: lPt.x + CGFloat(cos(lRotAng)) * 34, y: lPt.y + CGFloat(sin(lRotAng)) * 34)
-                        if hypot(val.startLocation.x - lRotHandle.x, val.startLocation.y - lRotHandle.y) <= 24 {
-                            activeDrag = .rotateHairAnchor(isRight: false, anchorView: lPt)
-                            return
-                        }
-                        if hypot(val.startLocation.x - lPt.x, val.startLocation.y - lPt.y) <= 26 {
-                            activeDrag = .moveHairAnchor(isRight: false, startAnchor: engine.settings.leftHairAnchor, startLocation: val.startLocation)
-                            return
-                        }
-
-                        let rPt = CGPoint(
-                            x: rect.minX + engine.settings.rightHairAnchor.x * rect.width,
-                            y: rect.minY + engine.settings.rightHairAnchor.y * rect.height
-                        )
-                        let rRotAng = Double(engine.settings.rightHairRotation) + Double.pi * 0.5
-                        let rRotHandle = CGPoint(x: rPt.x + CGFloat(cos(rRotAng)) * 34, y: rPt.y + CGFloat(sin(rRotAng)) * 34)
-                        if hypot(val.startLocation.x - rRotHandle.x, val.startLocation.y - rRotHandle.y) <= 24 {
-                            activeDrag = .rotateHairAnchor(isRight: true, anchorView: rPt)
-                            return
-                        }
-                        if hypot(val.startLocation.x - rPt.x, val.startLocation.y - rPt.y) <= 26 {
-                            activeDrag = .moveHairAnchor(isRight: true, startAnchor: engine.settings.rightHairAnchor, startLocation: val.startLocation)
-                            return
+                        for cluster in engine.settings.hairClusters.reversed() {
+                            let cPt = CGPoint(
+                                x: rect.minX + cluster.anchor.x * rect.width,
+                                y: rect.minY + cluster.anchor.y * rect.height
+                            )
+                            let rotAng = Double(cluster.rotation) + Double.pi * 0.5
+                            let rotHandle = CGPoint(x: cPt.x + CGFloat(cos(rotAng)) * 34, y: cPt.y + CGFloat(sin(rotAng)) * 34)
+                            if hypot(val.startLocation.x - rotHandle.x, val.startLocation.y - rotHandle.y) <= 24 {
+                                engine.selectedHairClusterID = cluster.id
+                                activeDrag = .rotateHairCluster(cluster.id, anchorView: cPt)
+                                return
+                            }
+                            if hypot(val.startLocation.x - cPt.x, val.startLocation.y - cPt.y) <= 26 {
+                                engine.selectedHairClusterID = cluster.id
+                                activeDrag = .moveHairCluster(cluster.id, startAnchor: cluster.anchor, startLocation: val.startLocation)
+                                return
+                            }
                         }
                     }
 
@@ -735,25 +736,18 @@ struct PhotoMotionView: View {
                     guard let idx = engine.regions.firstIndex(where: { $0.id == id }) else { return }
                     let ang = Float(atan2(val.location.y - centerView.y, val.location.x - centerView.x) + .pi / 2)
                     engine.regions[idx].rotation = ang
-                case .moveHairAnchor(let isRight, let startAnchor, let startLoc):
+                case .moveHairCluster(let id, let startAnchor, let startLoc):
+                    guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == id }) else { return }
                     let dxN = (val.location.x - startLoc.x) / max(1, rect.width)
                     let dyN = (val.location.y - startLoc.y) / max(1, rect.height)
-                    let pt = CGPoint(
+                    engine.settings.hairClusters[idx].anchor = CGPoint(
                         x: min(0.96, max(0.04, startAnchor.x + dxN)),
                         y: min(0.96, max(0.04, startAnchor.y + dyN))
                     )
-                    if isRight {
-                        engine.settings.rightHairAnchor = pt
-                    } else {
-                        engine.settings.leftHairAnchor = pt
-                    }
-                case .rotateHairAnchor(let isRight, let anchorView):
+                case .rotateHairCluster(let id, let anchorView):
+                    guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == id }) else { return }
                     let ang = Float(atan2(val.location.y - anchorView.y, val.location.x - anchorView.x) - .pi / 2)
-                    if isRight {
-                        engine.settings.rightHairRotation = ang
-                    } else {
-                        engine.settings.leftHairRotation = ang
-                    }
+                    engine.settings.hairClusters[idx].rotation = ang
                 case .moveFaceLandmark(let target, let startPt, let startNorm):
                     guard !engine.faces.isEmpty else { return }
                     let nx = min(0.96, max(0.04, startPt.x + (normPt.x - startNorm.x)))
@@ -805,6 +799,7 @@ struct PhotoMotionView: View {
                 case .regions: regionsTab
                 case .physics: physicsTab
                 case .face: faceTab
+                case .vfx: vfxTab
                 case .export: exportTab
                 }
             }
@@ -1060,9 +1055,31 @@ struct PhotoMotionView: View {
                     .foregroundColor(.white)
 
                 if engine.settings.enableWind {
-                    Text("Kéo 2 chấm cam trên ảnh để đặt vị trí 2 bên tóc, rồi bấm Lưu.")
+                    Text("Kéo chấm cam để di chuyển, chấm vàng để xoay (\(engine.settings.hairClusters.count)/7 cụm).")
                         .font(.caption2)
                         .foregroundColor(.orange)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            engine.addHairCluster()
+                        } label: {
+                            Label("Thêm cụm tóc", systemImage: "plus.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.orange).foregroundColor(.black).clipShape(Capsule())
+                        }
+                        .disabled(engine.settings.hairClusters.count >= 7)
+
+                        Button(role: .destructive) {
+                            engine.deleteSelectedHairCluster()
+                        } label: {
+                            Label("Xóa cụm tóc", systemImage: "trash")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.red.opacity(0.75)).foregroundColor(.white).clipShape(Capsule())
+                        }
+                        .disabled(engine.settings.hairClusters.count <= 1 || engine.selectedHairClusterID == nil)
+                    }
 
                     Picker("Hướng gió", selection: $engine.settings.windDirection) {
                         ForEach(WindDirection.allCases) { d in
@@ -1072,13 +1089,13 @@ struct PhotoMotionView: View {
                     .pickerStyle(.segmented)
 
                     sliderRow(
-                        title: "Số sợi tóc",
+                        title: "Số sợi / cụm",
                         value: Binding(
                             get: { Float(engine.settings.windStrandCount) },
                             set: { engine.settings.windStrandCount = Int(($0 / 10).rounded() * 10) }
                         ),
                         range: 20...200,
-                        label: "\(engine.settings.windStrandCount / 2)/bên"
+                        label: "\(engine.settings.windStrandCount / 2) sợi"
                     )
                     sliderRow(
                         title: "Độ mạnh gió",
@@ -1096,6 +1113,49 @@ struct PhotoMotionView: View {
             }
         }
         .frame(maxHeight: 205)
+    }
+
+    private var vfxTab: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 9) {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    vfxToggleButton(title: "Khói sương mù", icon: "cloud.fog.fill", isOn: $engine.settings.vfxFog)
+                    vfxToggleButton(title: "Lá rơi (Lá thật)", icon: "leaf.fill", isOn: $engine.settings.vfxLeaves)
+                    vfxToggleButton(title: "Nắng & Mây bay", icon: "sun.max.fill", isOn: $engine.settings.vfxSunClouds)
+                    vfxToggleButton(title: "Flash phóng viên", icon: "camera.aperture", isOn: $engine.settings.vfxFlash)
+                    vfxToggleButton(title: "Tuyết rơi", icon: "snowflake", isOn: $engine.settings.vfxSnow)
+                    vfxToggleButton(title: "Mưa rơi", icon: "cloud.rain.fill", isOn: $engine.settings.vfxRain)
+                }
+
+                sliderRow(
+                    title: "Cường độ VFX",
+                    value: $engine.settings.vfxIntensity,
+                    range: 0.2...1.5,
+                    label: String(format: "%.1fx", engine.settings.vfxIntensity)
+                )
+            }
+        }
+        .frame(maxHeight: 205)
+    }
+
+    private func vfxToggleButton(title: String, icon: String, isOn: Binding<Bool>) -> some View {
+        Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.caption)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(isOn.wrappedValue ? Color.cyan : Color.white.opacity(0.14))
+            .foregroundColor(isOn.wrappedValue ? .black : .white)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
     }
 
     private var exportTab: some View {
