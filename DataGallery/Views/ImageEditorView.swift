@@ -194,6 +194,7 @@ struct ImageEditorView: View {
     @State private var showingLegStretchSheet: Bool = false
     @State private var showingOutpaintSheet: Bool = false
     @State private var showingSeamlessBlendSheet: Bool = false
+    @State private var showingRegionTintSheet: Bool = false
     @State private var errorMessage: String?
 
     // Chế độ chạm xóa mụn, nốt ruồi, vết dơ
@@ -348,6 +349,15 @@ struct ImageEditorView: View {
                             ) {
                                 isSpotHealMode = false
                                 showingSeamlessBlendSheet = true
+                            }
+
+                            presetButton(
+                                title: "Tô hồng / Màu",
+                                icon: "paintbrush.pointed.fill",
+                                active: false
+                            ) {
+                                isSpotHealMode = false
+                                showingRegionTintSheet = true
                             }
 
                             presetButton(
@@ -522,6 +532,16 @@ struct ImageEditorView: View {
                         originalImage = blendedImage
                         previewBaseImage = blendedImage
                         previewImage = blendedImage
+                        settings = ImageEditSettings()
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $showingRegionTintSheet) {
+                if let img = previewImage ?? originalImage {
+                    RegionColorTintView(image: img) { tintedImage in
+                        originalImage = tintedImage
+                        previewBaseImage = tintedImage
+                        previewImage = tintedImage
                         settings = ImageEditSettings()
                     }
                 }

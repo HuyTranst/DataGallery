@@ -38,15 +38,20 @@ enum WindDirection: String, CaseIterable, Identifiable, Codable {
     var sign: Float { self == .right ? 1.0 : -1.0 }
 }
 
-/// Một vùng chuyển động đàn hồi (vòng tròn, elip hoặc vùng vẽ tay tự do)
+/// Một vùng chuyển động đàn hồi (vòng tròn/elip có xoay hoặc vùng vẽ tay tự do)
 struct MotionRegion: Identifiable, Codable {
     let id: UUID
     var kind: MotionRegionKind
     var center: CGPoint
     var radiusX: CGFloat
     var radiusY: CGFloat
+    var rotation: Float = 0
     var freehandPoints: [CGPoint] = []
     var polarRadii: [Float] = Array(repeating: 0.12, count: 360)
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, center, radiusX, radiusY, rotation, freehandPoints, polarRadii
+    }
 
     init(
         id: UUID = UUID(),
@@ -54,6 +59,7 @@ struct MotionRegion: Identifiable, Codable {
         center: CGPoint,
         radiusX: CGFloat = 0.13,
         radiusY: CGFloat = 0.13,
+        rotation: Float = 0,
         freehandPoints: [CGPoint] = []
     ) {
         self.id = id
@@ -61,10 +67,23 @@ struct MotionRegion: Identifiable, Codable {
         self.center = center
         self.radiusX = radiusX
         self.radiusY = radiusY
+        self.rotation = rotation
         self.freehandPoints = freehandPoints
         if kind == .freehand && freehandPoints.count >= 3 {
             recomputePolarLookup()
         }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decode(MotionRegionKind.self, forKey: .kind)
+        center = try c.decode(CGPoint.self, forKey: .center)
+        radiusX = try c.decode(CGFloat.self, forKey: .radiusX)
+        radiusY = try c.decode(CGFloat.self, forKey: .radiusY)
+        rotation = try c.decodeIfPresent(Float.self, forKey: .rotation) ?? 0
+        freehandPoints = try c.decodeIfPresent([CGPoint].self, forKey: .freehandPoints) ?? []
+        polarRadii = try c.decodeIfPresent([Float].self, forKey: .polarRadii) ?? Array(repeating: 0.12, count: 360)
     }
 
     mutating func recomputePolarLookup() {
@@ -129,7 +148,11 @@ struct MotionRegion: Identifiable, Codable {
 
     func boundaryRadius(dx: Float, dy: Float) -> Float {
         if kind == .circle {
-            let ang = atan2(dy, dx)
+            let cRot = cos(-rotation)
+            let sRot = sin(-rotation)
+            let rxLocal = dx * cRot - dy * sRot
+            let ryLocal = dx * sRot + dy * cRot
+            let ang = atan2(ryLocal, rxLocal)
             let rx = max(0.02, Float(radiusX))
             let ry = max(0.02, Float(radiusY))
             let c = cos(ang) / rx
@@ -175,38 +198,82 @@ struct FaceMotionFeature: Identifiable, Codable {
 }
 
 struct MotionSettings: Codable {
-    var driveMode: MotionDriveMode = .auto
+    var driveMode: MotionDriveMode = .hybrid
     var autoPattern: MotionAutoPattern = .jogging
-    var intensity: Float = 1.0       // 0.1 ... 2.0
+    var intensity: Float = 1.2       // mặc định 1.2
     var speed: Float = 1.0           // 0.25 ... 3.0
-    /// Độ đàn hồi & độ mượt viền áp dụng đồng nhất cho TẤT CẢ các vòng tròn
-    var elasticity: Float = 0.72     // 0.15 ... 1.0
-    var softness: Float = 0.55       // 0.1 ... 1.0
+    var elasticity: Float = 0.45     // mặc định 45%
+    var softness: Float = 0.60       // mặc định 60%
 
     // Chớp mắt
     var enableBlink: Bool = false
     var blinkInterval: Float = 3.0   // giây
     var blinkStrength: Float = 1.15  // 0.4 ... 1.6
 
-    // Mỉm cười lặp nhẹ theo chu kỳ (mặc định nghỉ -> cười nhẹ -> trở về mặc định)
+    // Mỉm cười lặp nhẹ theo chu kỳ
     var enableSmile: Bool = false
     var smileIntensity: Float = 0.45 // 0.1 ... 1.0
-    var smileInterval: Float = 4.2   // giây giữa mỗi lần cười nhẹ
+    var smileInterval: Float = 4.2   // giây
 
-    // VFX sợi tóc con bay bay (render phần cứng Metal, không làm méo ảnh nền)
+    // Nhịp thở nhẹ vùng cổ xuống ngực
+    var enableBreathing: Bool = false
+    var breathingIntensity: Float = 0.65 // 0.1 ... 1.5
+    var breathingSpeed: Float = 1.0      // 0.5 ... 2.0
+
+    // VFX sợi tóc con màu đen bay nhẹ (tối đa 100 sợi mỗi bên = 200 sợi)
     var enableWind: Bool = false
-    var windStrandCount: Int = 8     // 3 ... 14 sợi tóc con
-    var windIntensity: Float = 0.60  // 0.1 ... 1.5
+    var windStrandCount: Int = 120   // 20 ... 200 sợi (chia đều 2 bên)
+    var windIntensity: Float = 0.65  // 0.1 ... 1.5
     var windSpeed: Float = 1.0       // 0.3 ... 2.5
     var windDirection: WindDirection = .right
+    var leftHairAnchor: CGPoint = CGPoint(x: 0.32, y: 0.28)
+    var rightHairAnchor: CGPoint = CGPoint(x: 0.68, y: 0.28)
 
     var exportDuration: Double = 6.0 // giây
+
+    enum CodingKeys: String, CodingKey {
+        case driveMode, autoPattern, intensity, speed, elasticity, softness
+        case enableBlink, blinkInterval, blinkStrength
+        case enableSmile, smileIntensity, smileInterval
+        case enableBreathing, breathingIntensity, breathingSpeed
+        case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
+        case leftHairAnchor, rightHairAnchor, exportDuration
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        driveMode = try c.decodeIfPresent(MotionDriveMode.self, forKey: .driveMode) ?? .hybrid
+        autoPattern = try c.decodeIfPresent(MotionAutoPattern.self, forKey: .autoPattern) ?? .jogging
+        intensity = try c.decodeIfPresent(Float.self, forKey: .intensity) ?? 1.2
+        speed = try c.decodeIfPresent(Float.self, forKey: .speed) ?? 1.0
+        elasticity = try c.decodeIfPresent(Float.self, forKey: .elasticity) ?? 0.45
+        softness = try c.decodeIfPresent(Float.self, forKey: .softness) ?? 0.60
+        enableBlink = try c.decodeIfPresent(Bool.self, forKey: .enableBlink) ?? false
+        blinkInterval = try c.decodeIfPresent(Float.self, forKey: .blinkInterval) ?? 3.0
+        blinkStrength = try c.decodeIfPresent(Float.self, forKey: .blinkStrength) ?? 1.15
+        enableSmile = try c.decodeIfPresent(Bool.self, forKey: .enableSmile) ?? false
+        smileIntensity = try c.decodeIfPresent(Float.self, forKey: .smileIntensity) ?? 0.45
+        smileInterval = try c.decodeIfPresent(Float.self, forKey: .smileInterval) ?? 4.2
+        enableBreathing = try c.decodeIfPresent(Bool.self, forKey: .enableBreathing) ?? false
+        breathingIntensity = try c.decodeIfPresent(Float.self, forKey: .breathingIntensity) ?? 0.65
+        breathingSpeed = try c.decodeIfPresent(Float.self, forKey: .breathingSpeed) ?? 1.0
+        enableWind = try c.decodeIfPresent(Bool.self, forKey: .enableWind) ?? false
+        windStrandCount = try c.decodeIfPresent(Int.self, forKey: .windStrandCount) ?? 120
+        windIntensity = try c.decodeIfPresent(Float.self, forKey: .windIntensity) ?? 0.65
+        windSpeed = try c.decodeIfPresent(Float.self, forKey: .windSpeed) ?? 1.0
+        windDirection = try c.decodeIfPresent(WindDirection.self, forKey: .windDirection) ?? .right
+        leftHairAnchor = try c.decodeIfPresent(CGPoint.self, forKey: .leftHairAnchor) ?? CGPoint(x: 0.32, y: 0.28)
+        rightHairAnchor = try c.decodeIfPresent(CGPoint.self, forKey: .rightHairAnchor) ?? CGPoint(x: 0.68, y: 0.28)
+        exportDuration = try c.decodeIfPresent(Double.self, forKey: .exportDuration) ?? 6.0
+    }
 }
 
 // MARK: - Lưu trữ cấu hình Motion cho từng ảnh (ẩn trong .vault_data/.motion_presets)
 
 struct MotionPresetData: Codable {
-    var version: Int = 1
+    var version: Int = 2
     var regions: [MotionRegion]
     var settings: MotionSettings
     var faces: [FaceMotionFeature]
@@ -273,10 +340,10 @@ struct MotionRegionGPU {
     var center: SIMD2<Float>
     var radius: SIMD2<Float>
     var disp: SIMD2<Float>
+    var rotation: Float
     var softness: Float
     var isFreehand: Float
     var regionIndex: Int32
-    var padding: Int32 = 0
 }
 
 struct FaceMotionGPU {
@@ -286,12 +353,15 @@ struct FaceMotionGPU {
     var rightEyeSize: SIMD2<Float>
     var mouthCenter: SIMD2<Float>
     var mouthSize: SIMD2<Float>
+    var chestCenter: SIMD2<Float>
+    var chestSize: SIMD2<Float>
     var leftEyeAngle: Float
     var rightEyeAngle: Float
     var mouthAngle: Float
     var blinkAmount: Float
     var smileAmount: Float
-    var padding: SIMD3<Float> = .zero
+    var breathAmount: Float
+    var padding: SIMD2<Float> = .zero
 }
 
 struct HairStrandGPU {
@@ -301,7 +371,9 @@ struct HairStrandGPU {
     var phase: Float
     var thickness: Float
     var curl: Float
+    var spread: Float
     var opacity: Float
+    var padding: Float = 0
 }
 
 struct MotionFrameUniforms {
@@ -311,11 +383,11 @@ struct MotionFrameUniforms {
     var windTime: Float
     var windAmount: Float
     var windDir: Float
-    var strandCount: Int32
+    var padding: Float = 0
     var hairColor: SIMD4<Float>
 }
 
-// MARK: - Metal Shader Source (60 FPS Warp + Blink/Smile + GPU VFX Hair Strands)
+// MARK: - Metal Shader Source (Pass 1: Warp + Blink/Smile/Breath, Pass 2: Instanced 200 Hair Strands)
 
 private let motionMetalShaderSource = """
 #include <metal_stdlib>
@@ -325,10 +397,10 @@ struct MotionRegionGPU {
     float2 center;
     float2 radius;
     float2 disp;
+    float rotation;
     float softness;
     float isFreehand;
     int regionIndex;
-    int padding;
 };
 
 struct FaceMotionGPU {
@@ -338,12 +410,15 @@ struct FaceMotionGPU {
     float2 rightEyeSize;
     float2 mouthCenter;
     float2 mouthSize;
+    float2 chestCenter;
+    float2 chestSize;
     float leftEyeAngle;
     float rightEyeAngle;
     float mouthAngle;
     float blinkAmount;
     float smileAmount;
-    float3 padding;
+    float breathAmount;
+    float2 padding;
 };
 
 struct HairStrandGPU {
@@ -353,7 +428,9 @@ struct HairStrandGPU {
     float phase;
     float thickness;
     float curl;
+    float spread;
     float opacity;
+    float padding;
 };
 
 struct MotionFrameUniforms {
@@ -363,13 +440,19 @@ struct MotionFrameUniforms {
     float windTime;
     float windAmount;
     float windDir;
-    int strandCount;
+    float padding;
     float4 hairColor;
 };
 
 struct VertexOut {
     float4 position [[position]];
     float2 texCoord;
+};
+
+struct HairVertexOut {
+    float4 position [[position]];
+    float2 strandUV; // x: dọc chiều dài [0..1], y: ngang [-1..1]
+    float opacity;
 };
 
 vertex VertexOut motionVertexShader(uint vid [[vertex_id]]) {
@@ -408,23 +491,13 @@ inline float samplePolarRadius(constant float *polarTable, int regionIdx, float2
     return mix(polarTable[base + i0], polarTable[base + i1], frac);
 }
 
-inline float distPointToSegment(float2 p, float2 a, float2 b, thread float &outT) {
-    float2 pa = p - a;
-    float2 ba = b - a;
-    float denom = max(1e-7, dot(ba, ba));
-    float h = clamp(dot(pa, ba) / denom, 0.0, 1.0);
-    outT = h;
-    return length(pa - ba * h);
-}
-
 fragment float4 motionFragmentShader(
     VertexOut in [[stage_in]],
     texture2d<float> sourceTexture [[texture(0)]],
     constant MotionFrameUniforms &uniforms [[buffer(0)]],
     constant MotionRegionGPU *regions [[buffer(1)]],
     constant float *polarTable [[buffer(2)]],
-    constant FaceMotionGPU *faces [[buffer(3)]],
-    constant HairStrandGPU *strands [[buffer(4)]]
+    constant FaceMotionGPU *faces [[buffer(3)]]
 ) {
     constexpr sampler texSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
 
@@ -432,7 +505,7 @@ fragment float4 motionFragmentShader(
     float2 totalOffset = float2(0.0);
     float aspect = uniforms.imageSize.x / max(1.0, uniforms.imageSize.y);
 
-    // 1. Vùng đàn hồi đồng nhất
+    // 1. Vùng đàn hồi (hỗ trợ xoay vòng tròn chính xác)
     for (int i = 0; i < uniforms.regionCount; i++) {
         MotionRegionGPU r = regions[i];
         float2 d = uv - r.center;
@@ -443,8 +516,10 @@ fragment float4 motionFragmentShader(
             float bound = max(0.02, samplePolarRadius(polarTable, r.regionIndex, d));
             rNorm = clamp(dist / bound, 0.0, 1.0);
         } else {
-            float2 normD = d / max(float2(0.02), r.radius);
-            rNorm = clamp(length(normD), 0.0, 1.0);
+            float2 dAspect = float2(d.x * aspect, d.y);
+            float2 dRot = rotate2D(dAspect, -r.rotation);
+            float2 rAspect = max(float2(0.02), float2(r.radius.x * aspect, r.radius.y));
+            rNorm = clamp(length(dRot / rAspect), 0.0, 1.0);
         }
 
         if (rNorm < 1.0) {
@@ -456,9 +531,25 @@ fragment float4 motionFragmentShader(
     }
 
     float2 sampleUV = uv - totalOffset;
-    float eyeLidShade = 0.0;
 
-    // 2. Chớp mắt & Mỉm cười tự nhiên
+    // 2. Nhịp thở nhẹ tự nhiên từ vùng cổ xuống ngực
+    for (int f = 0; f < uniforms.faceCount; f++) {
+        FaceMotionGPU face = faces[f];
+        if (face.breathAmount > 0.002) {
+            float2 dc = sampleUV - face.chestCenter;
+            float2 cNorm = dc / max(float2(0.08), face.chestSize);
+            float dist2 = dot(cNorm, cNorm);
+            if (dist2 < 1.0) {
+                float w = pow(1.0 - dist2, 1.8);
+                // Hít vào: nâng nhẹ lên trên & nở nhẹ vùng ngực
+                float liftY = -0.011 * face.breathAmount * w;
+                float expandX = cNorm.x * 0.005 * face.breathAmount * w;
+                sampleUV -= float2(expandX, liftY);
+            }
+        }
+    }
+
+    // 3. Chớp mắt (loại bỏ hoàn toàn đốm đen chân mày) & Mỉm cười lặp nhẹ
     for (int f = 0; f < uniforms.faceCount; f++) {
         FaceMotionGPU face = faces[f];
 
@@ -468,35 +559,35 @@ fragment float4 motionFragmentShader(
                 float2 eSize = (e == 0) ? face.leftEyeSize : face.rightEyeSize;
                 float eAngle = (e == 0) ? face.leftEyeAngle : face.rightEyeAngle;
 
+                float rx = max(0.013, eSize.x * aspect * 0.80);
+                float ry = max(0.009, eSize.y * 1.25);
+
+                // Dịch tâm vùng kéo hơi xuống dưới để tuyệt đối không kéo chân mày
                 float2 d = sampleUV - eCenter;
                 d.x *= aspect;
                 float2 local = rotate2D(d, -eAngle);
-
-                float rx = max(0.015, eSize.x * aspect * 0.92);
-                float ry = max(0.012, eSize.y * 1.85);
+                local.y -= ry * 0.08;
 
                 float nx = local.x / rx;
                 float ny = local.y / ry;
                 float dist2 = nx * nx + ny * ny;
 
                 if (dist2 < 1.0) {
-                    float falloff = pow(1.0 - dist2, 1.25);
+                    // Tắt cực nhanh ở phía trên (ny < -0.2) để bảo vệ chân mày 100%
+                    float browGuard = smoothstep(-0.78, -0.18, ny);
+                    float falloff = pow(1.0 - dist2, 1.35) * browGuard;
                     float blink = face.blinkAmount;
-                    float pull = (ny < 0.05)
-                        ? ((0.18 - ny) * ry * 1.05 * blink)
-                        : (-ny * ry * 0.35 * blink);
+                    float pull = (ny < 0.08)
+                        ? ((0.16 - ny) * ry * 1.05 * blink)
+                        : (-ny * ry * 0.28 * blink);
                     float2 localShift = float2(0.0, pull * falloff);
                     float2 worldShift = rotate2D(localShift, eAngle);
                     worldShift.x /= aspect;
                     sampleUV -= worldShift;
-
-                    float lidBand = exp(-pow((ny - 0.14) * 2.8, 2.0)) * (1.0 - clamp(abs(nx), 0.0, 1.0));
-                    eyeLidShade = max(eyeLidShade, lidBand * clamp(blink, 0.0, 1.2) * 0.22);
                 }
             }
         }
 
-        // Mỉm cười nhẹ nhàng (chỉ nhếch nhẹ khóe môi, không làm méo răng/môi)
         if (face.smileAmount > 0.005) {
             float2 d = sampleUV - face.mouthCenter;
             d.x *= aspect;
@@ -523,71 +614,72 @@ fragment float4 motionFragmentShader(
         }
     }
 
-    float4 color = sourceTexture.sample(texSampler, clamp(sampleUV, float2(0.001), float2(0.999)));
-    if (eyeLidShade > 0.001) {
-        color.rgb *= (1.0 - eyeLidShade);
+    return sourceTexture.sample(texSampler, clamp(sampleUV, float2(0.001), float2(0.999)));
+}
+
+// Pass 2: Render hàng trăm sợi tóc con VFX bằng Metal Instanced Triangle Strip (60 FPS siêu mượt)
+vertex HairVertexOut hairStrandVertexShader(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant MotionFrameUniforms &uniforms [[buffer(0)]],
+    constant HairStrandGPU *strands [[buffer(1)]]
+) {
+    HairStrandGPU st = strands[iid];
+    int segIdx = int(vid / 2);      // 0 .. 11 (12 điểm dọc sợi tóc)
+    float side = (vid % 2 == 0) ? -1.0 : 1.0;
+    float s = float(segIdx) / 11.0; // [0 .. 1]
+
+    float aspect = uniforms.imageSize.x / max(1.0, uniforms.imageSize.y);
+    float t = uniforms.windTime;
+    float dir = uniforms.windDir;
+
+    // Tính vị trí điểm dọc theo sợi tóc uốn lượn tự nhiên (phần dưới tản rời nhau nhờ phase & spread riêng)
+    float2 pos = float2(st.root.x * aspect, st.root.y);
+    float2 tangent = float2(cos(st.baseAngle), sin(st.baseAngle));
+    const int STEPS = 11;
+    float stepLen = st.length / float(STEPS);
+
+    for (int k = 1; k <= segIdx; k++) {
+        float sk = float(k) / float(STEPS);
+        float sway = sin(t * 2.2 + st.phase - sk * 3.1) * 0.25 * uniforms.windAmount * sk * sk;
+        float flutter = cos(t * 4.4 + st.phase * 1.9 - sk * 5.2) * 0.11 * uniforms.windAmount * sk * sk;
+        float windBend = dir * (0.34 * uniforms.windAmount) * (sk * sk);
+        // Phần ngọn tách rời nhau tự nhiên không dính chùm
+        float tipSeparate = st.spread * pow(sk, 1.5);
+        float ang = st.baseAngle + st.curl * sk + tipSeparate + sway + flutter + windBend;
+        tangent = float2(cos(ang), sin(ang));
+        pos += tangent * stepLen;
     }
 
-    // 3. VFX Sợi tóc con bay bay (render đường cong mảnh anti-aliased bằng GPU, giữ nguyên ảnh nền)
-    if (uniforms.strandCount > 0 && uniforms.windAmount > 0.005) {
-        float2 pAspect = float2(uv.x * aspect, uv.y);
-        float t = uniforms.windTime;
-        float dir = uniforms.windDir;
-        float hairOverlayAlpha = 0.0;
+    float2 normal = float2(-tangent.y, tangent.x);
+    float halfW = st.thickness * (1.0 - 0.72 * s);
+    float2 offsetPos = pos + normal * (side * halfW);
 
-        for (int i = 0; i < uniforms.strandCount; i++) {
-            HairStrandGPU st = strands[i];
-            float2 rootA = float2(st.root.x * aspect, st.root.y);
+    // Chuyển về UV [0..1] -> Metal NDC [-1..1]
+    float2 uvPos = float2(offsetPos.x / aspect, offsetPos.y);
+    float2 ndc = float2(uvPos.x * 2.0 - 1.0, 1.0 - uvPos.y * 2.0);
 
-            // Kiểm tra bounding box nhanh trước khi tính đường cong
-            float maxR = st.length * 1.25;
-            if (abs(pAspect.x - rootA.x) > maxR || abs(pAspect.y - rootA.y) > maxR) {
-                continue;
-            }
+    HairVertexOut out;
+    out.position = float4(ndc, 0.0, 1.0);
+    out.strandUV = float2(s, side);
+    out.opacity = st.opacity;
+    return out;
+}
 
-            float2 prevPt = rootA;
-            float minDist = 10.0;
-            float bestS = 0.0;
+fragment float4 hairStrandFragmentShader(
+    HairVertexOut in [[stage_in]],
+    constant MotionFrameUniforms &uniforms [[buffer(0)]]
+) {
+    float s = in.strandUV.x;
+    float across = abs(in.strandUV.y);
 
-            const int SEGS = 6;
-            for (int seg = 1; seg <= SEGS; seg++) {
-                float s = float(seg) / float(SEGS);
-                float sway = sin(t * 2.4 + st.phase - s * 3.2) * 0.22 * uniforms.windAmount * s * s;
-                float flutter = cos(t * 4.5 + st.phase * 1.7 - s * 5.0) * 0.09 * uniforms.windAmount * s * s;
-                float windBend = dir * (0.28 * uniforms.windAmount) * (s * s);
-                float ang = st.baseAngle + st.curl * s + sway + flutter + windBend;
+    // Chống răng cưa ngang sợi tóc + mờ êm ở gốc và ngọn
+    float crossAlpha = 1.0 - smoothstep(0.15, 1.0, across);
+    float fadeRoot = smoothstep(0.0, 0.14, s);
+    float fadeTip = 1.0 - smoothstep(0.58, 1.0, s);
+    float alpha = crossAlpha * fadeRoot * fadeTip * in.opacity;
 
-                // Điểm dọc theo sợi tóc uốn cong
-                float segLen = st.length / float(SEGS);
-                float2 nextPt = prevPt + float2(cos(ang), sin(ang)) * segLen;
-
-                float localT = 0.0;
-                float d = distPointToSegment(pAspect, prevPt, nextPt, localT);
-                if (d < minDist) {
-                    minDist = d;
-                    bestS = (float(seg - 1) + localT) / float(SEGS);
-                }
-                prevPt = nextPt;
-            }
-
-            // Độ dày mảnh dần về ngọn tóc + mờ nhẹ ở gốc và ngọn
-            float halfW = st.thickness * (1.0 - 0.65 * bestS);
-            float aa = 0.0012;
-            float edge = 1.0 - smoothstep(max(0.0002, halfW - aa), halfW + aa, minDist);
-            if (edge > 0.001) {
-                float fadeRoot = smoothstep(0.0, 0.16, bestS);
-                float fadeTip = 1.0 - smoothstep(0.65, 1.0, bestS);
-                float alpha = edge * fadeRoot * fadeTip * st.opacity;
-                hairOverlayAlpha = max(hairOverlayAlpha, alpha);
-            }
-        }
-
-        if (hairOverlayAlpha > 0.001) {
-            color.rgb = mix(color.rgb, uniforms.hairColor.rgb, clamp(hairOverlayAlpha, 0.0, 0.85));
-        }
-    }
-
-    return color;
+    return float4(uniforms.hairColor.rgb, alpha);
 }
 """
 
@@ -595,11 +687,17 @@ fragment float4 motionFragmentShader(
 
 @MainActor
 final class PhotoMotionEngine: ObservableObject {
-    /// Chỉ publish khi cấu trúc vùng / khuôn mặt / cài đặt thay đổi, KHÔNG publish ở 60 FPS!
     @Published var regions: [MotionRegion] = []
     @Published var selectedRegionID: UUID?
     @Published var faces: [FaceMotionFeature] = []
-    @Published var settings = MotionSettings()
+    @Published var settings = MotionSettings() {
+        didSet {
+            if oldValue.leftHairAnchor != settings.leftHairAnchor ||
+               oldValue.rightHairAnchor != settings.rightHairAnchor {
+                rebuildHairStrands()
+            }
+        }
+    }
     @Published var isPlaying: Bool = true
     @Published var isDetectingFaces: Bool = false
     @Published var hasSavedPreset: Bool = false
@@ -608,10 +706,10 @@ final class PhotoMotionEngine: ObservableObject {
     let sourceURL: URL?
     let imageSize: CGSize
 
-    /// Trạng thái vật lý 60 FPS tách riêng để thanh trượt/picker luôn mượt
     private var physicsMap: [UUID: RegionPhysicsState] = [:]
     private var hairStrands: [HairStrandGPU] = []
-    private var sampledHairColor = SIMD4<Float>(0.12, 0.09, 0.07, 1.0)
+    /// Tóc màu đen tự nhiên theo yêu cầu
+    private var blackHairColor = SIMD4<Float>(0.045, 0.040, 0.040, 1.0)
 
     private let motionManager = CMMotionManager()
     private var lastAccel = CMAcceleration(x: 0, y: 0, z: 0)
@@ -622,6 +720,7 @@ final class PhotoMotionEngine: ObservableObject {
     let device: MTLDevice?
     private let commandQueue: MTLCommandQueue?
     private var pipelineState: MTLRenderPipelineState?
+    private var hairPipelineState: MTLRenderPipelineState?
     private var sourceTexture: MTLTexture?
 
     init(image: UIImage, sourceURL: URL? = nil) {
@@ -651,6 +750,48 @@ final class PhotoMotionEngine: ObservableObject {
         rebuildHairStrands()
     }
 
+    deinit {
+        motionManager.stopDeviceMotionUpdates()
+    }
+
+    private func setupMetal() {
+        guard let device,
+              let library = try? device.makeLibrary(source: motionMetalShaderSource, options: nil),
+              let vFunc = library.makeFunction(name: "motionVertexShader"),
+              let fFunc = library.makeFunction(name: "motionFragmentShader") else {
+            return
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vFunc
+        desc.fragmentFunction = fFunc
+        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
+
+        if let hvFunc = library.makeFunction(name: "hairStrandVertexShader"),
+           let hfFunc = library.makeFunction(name: "hairStrandFragmentShader") {
+            let hDesc = MTLRenderPipelineDescriptor()
+            hDesc.vertexFunction = hvFunc
+            hDesc.fragmentFunction = hfFunc
+            hDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            hDesc.colorAttachments[0].isBlendingEnabled = true
+            hDesc.colorAttachments[0].rgbBlendOperation = .add
+            hDesc.colorAttachments[0].alphaBlendOperation = .add
+            hDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+            hDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            hDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            hDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            hairPipelineState = try? device.makeRenderPipelineState(descriptor: hDesc)
+        }
+
+        if let cgImage = sourceImage.cgImage {
+            let loader = MTKTextureLoader(device: device)
+            sourceTexture = try? loader.newTexture(cgImage: cgImage, options: [
+                .SRGB: false,
+                .origin: MTKTextureLoader.Origin.topLeft
+            ])
+        }
+    }
+
     @discardableResult
     func savePreset() -> Bool {
         guard let sourceURL else { return false }
@@ -671,40 +812,9 @@ final class PhotoMotionEngine: ObservableObject {
         hasSavedPreset = false
     }
 
-    deinit {
-        motionManager.stopDeviceMotionUpdates()
-    }
-
-    private func setupMetal() {
-        guard let device,
-              let library = try? device.makeLibrary(source: motionMetalShaderSource, options: nil),
-              let vFunc = library.makeFunction(name: "motionVertexShader"),
-              let fFunc = library.makeFunction(name: "motionFragmentShader") else {
-            return
-        }
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = vFunc
-        desc.fragmentFunction = fFunc
-        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
-
-        if let cgImage = sourceImage.cgImage {
-            let loader = MTKTextureLoader(device: device)
-            sourceTexture = try? loader.newTexture(cgImage: cgImage, options: [
-                .SRGB: false,
-                .origin: MTKTextureLoader.Origin.topLeft
-            ])
-        }
-    }
-
     private var circleAspectRatio: CGFloat {
         guard imageSize.height > 0 else { return 1.0 }
         return imageSize.width / imageSize.height
-    }
-
-    func currentDisplacement(for id: UUID) -> CGPoint {
-        let st = physicsMap[id] ?? RegionPhysicsState()
-        return CGPoint(x: CGFloat(st.dispX), y: CGFloat(st.dispY))
     }
 
     // MARK: - Region Management
@@ -811,7 +921,7 @@ final class PhotoMotionEngine: ObservableObject {
         hasLastAccel = false
     }
 
-    // MARK: - Face Landmarks Detection + Manual Fallback
+    // MARK: - Face Landmarks Detection
 
     func ensureEditableFaceFeature() {
         if faces.isEmpty {
@@ -899,83 +1009,75 @@ final class PhotoMotionEngine: ObservableObject {
             await MainActor.run {
                 self.faces = finalFaces
                 self.isDetectingFaces = false
+                if let first = finalFaces.first, !self.hasSavedPreset {
+                    self.settings.leftHairAnchor = CGPoint(
+                        x: max(0.05, first.faceBox.minX - first.faceBox.width * 0.05),
+                        y: max(0.05, first.faceBox.midY - first.faceBox.height * 0.10)
+                    )
+                    self.settings.rightHairAnchor = CGPoint(
+                        x: min(0.95, first.faceBox.maxX + first.faceBox.width * 0.05),
+                        y: max(0.05, first.faceBox.midY - first.faceBox.height * 0.10)
+                    )
+                }
                 self.rebuildHairStrands()
             }
         }
     }
 
-    /// Tạo các sợi tóc con VFX neo quanh vùng thái dương/đỉnh đầu & lấy màu tóc tự nhiên từ ảnh
+    private func pseudoRand(_ seed: Int) -> Float {
+        let x = sin(Float(seed) * 12.9898 + 78.233) * 43758.5453
+        return x - floor(x)
+    }
+
+    /// Tạo tối đa 200 sợi tóc con màu đen (100 sợi mỗi bên), phần dưới tách rời tự nhiên, bám theo 2 điểm neo có thể kéo tay
     func rebuildHairStrands() {
         var strands: [HairStrandGPU] = []
-        let faceBox = faces.first?.faceBox ?? CGRect(x: 0.32, y: 0.16, width: 0.36, height: 0.32)
+        let faceH = Float(faces.first?.faceBox.height ?? 0.30)
+        let scaleLen = max(0.55, min(1.45, faceH / 0.30))
 
-        // Lấy màu tóc trung bình phía trên đỉnh đầu
-        let samplePt = CGPoint(
-            x: min(0.95, max(0.05, faceBox.midX)),
-            y: min(0.95, max(0.03, faceBox.minY - faceBox.height * 0.12))
-        )
-        sampledHairColor = sampleImageColor(at: samplePt)
+        // Tạo 100 sợi bên trái + 100 sợi bên phải (đan xen thứ tự để khi giảm số lượng luôn cân đối 2 bên)
+        for pairIdx in 0..<100 {
+            for isRight in [false, true] {
+                let seed = pairIdx * 2 + (isRight ? 1 : 0) + 17
+                let r1 = pseudoRand(seed * 3 + 1)
+                let r2 = pseudoRand(seed * 3 + 2)
+                let r3 = pseudoRand(seed * 3 + 3)
+                let r4 = pseudoRand(seed * 3 + 4)
 
-        let anchors: [(dx: CGFloat, dy: CGFloat, baseAng: Float, len: Float, thick: Float, curl: Float, op: Float)] = [
-            (-0.54, 0.05, 1.85, 0.14, 0.0022, -0.35, 0.65),
-            (-0.58, 0.22, 1.72, 0.18, 0.0025, -0.25, 0.72),
-            (-0.48, -0.15, 2.05, 0.12, 0.0018, -0.45, 0.58),
-            (0.54, 0.05, 1.28, 0.14, 0.0022, 0.35, 0.65),
-            (0.58, 0.22, 1.40, 0.18, 0.0025, 0.25, 0.72),
-            (0.48, -0.15, 1.08, 0.12, 0.0018, 0.45, 0.58),
-            (-0.24, -0.34, 2.55, 0.09, 0.0016, -0.50, 0.50),
-            (0.24, -0.34, 0.60, 0.09, 0.0016, 0.50, 0.50),
-            (-0.62, 0.42, 1.62, 0.16, 0.0020, -0.18, 0.55),
-            (0.62, 0.42, 1.52, 0.16, 0.0020, 0.18, 0.55),
-            (-0.38, -0.26, 2.25, 0.11, 0.0017, -0.30, 0.52),
-            (0.38, -0.26, 0.90, 0.11, 0.0017, 0.30, 0.52),
-            (-0.52, 0.58, 1.58, 0.15, 0.0019, -0.22, 0.48),
-            (0.52, 0.58, 1.56, 0.15, 0.0019, 0.22, 0.48)
-        ]
+                let anchor = isRight ? settings.rightHairAnchor : settings.leftHairAnchor
+                // Phân bố gốc sợi tóc dọc theo vùng thái dương -> tai -> vai để không bị chụm 1 điểm
+                let rootOffsetX = (r1 - 0.5) * 0.055 + (isRight ? 0.015 : -0.015) * r2
+                let rootOffsetY = (r2 - 0.35) * 0.14
+                let rx = Float(min(0.97, max(0.03, anchor.x + CGFloat(rootOffsetX))))
+                let ry = Float(min(0.97, max(0.03, anchor.y + CGFloat(rootOffsetY))))
 
-        for (i, a) in anchors.enumerated() {
-            let rx = Float(min(0.96, max(0.04, faceBox.midX + a.dx * faceBox.width)))
-            let ry = Float(min(0.96, max(0.04, faceBox.midY + a.dy * faceBox.height)))
-            strands.append(
-                HairStrandGPU(
-                    root: SIMD2<Float>(rx, ry),
-                    length: a.len * Float(max(0.55, min(1.4, faceBox.height / 0.32))),
-                    baseAngle: a.baseAng,
-                    phase: Float(i) * 0.85,
-                    thickness: a.thick,
-                    curl: a.curl,
-                    opacity: a.op
+                // Hướng rủ xuống dưới (pi/2) hơi chếch ra ngoài, phần ngọn tản rộng riêng từng sợi
+                let sideSign: Float = isRight ? -1.0 : 1.0
+                let baseAngle = Float.pi * 0.5 + sideSign * (0.05 + (r3 - 0.35) * 0.42)
+                let spread = (r4 - 0.5) * 0.55 + (isRight ? 0.10 : -0.10) * r1
+                let len = (0.09 + r3 * 0.15) * scaleLen
+                let thick: Float = 0.0008 + r4 * 0.0010
+                let curl = (r1 - 0.5) * 0.48
+                let opacity = 0.32 + r2 * 0.46
+
+                strands.append(
+                    HairStrandGPU(
+                        root: SIMD2<Float>(rx, ry),
+                        length: len,
+                        baseAngle: baseAngle,
+                        phase: r1 * 6.283 + r3 * 3.14,
+                        thickness: thick,
+                        curl: curl,
+                        spread: spread,
+                        opacity: opacity
+                    )
                 )
-            )
+            }
         }
         hairStrands = strands
     }
 
-    private func sampleImageColor(at normPt: CGPoint) -> SIMD4<Float> {
-        guard let cgImage = sourceImage.cgImage else { return SIMD4<Float>(0.12, 0.09, 0.07, 1.0) }
-        let x = min(cgImage.width - 1, max(0, Int(normPt.x * CGFloat(cgImage.width))))
-        let y = min(cgImage.height - 1, max(0, Int(normPt.y * CGFloat(cgImage.height))))
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return SIMD4<Float>(0.12, 0.09, 0.07, 1.0)
-        }
-        ctx.draw(cgImage, in: CGRect(x: -x, y: -(cgImage.height - 1 - y), width: cgImage.width, height: cgImage.height))
-        let r = max(0.04, Float(pixel[0]) / 255.0 * 0.82)
-        let g = max(0.03, Float(pixel[1]) / 255.0 * 0.82)
-        let b = max(0.03, Float(pixel[2]) / 255.0 * 0.82)
-        return SIMD4<Float>(r, g, b, 1.0)
-    }
-
-    // MARK: - Spring-Damper Physics Step (Đồng bộ cho tất cả vòng tròn)
+    // MARK: - Spring-Damper Physics Step
 
     func stepSimulation(dt rawDt: Float) {
         guard isPlaying else { return }
@@ -983,7 +1085,6 @@ final class PhotoMotionEngine: ObservableObject {
         simTime += Double(dt)
         windPhase += Double(dt * settings.windSpeed)
 
-        // Nếu tắt rung vùng -> đưa dần về 0
         if settings.driveMode == .off {
             for region in regions {
                 var st = physicsMap[region.id] ?? RegionPhysicsState()
@@ -1000,7 +1101,6 @@ final class PhotoMotionEngine: ObservableObject {
         let omega = 2.0 * Float.pi * (1.25 * settings.speed)
         let t = Float(simTime)
 
-        // Dùng chung 1 thông số đàn hồi cho mọi vòng tròn để độ rung giống hệt nhau
         let f = settings.elasticity
         let amp = (0.12 + 0.30 * f) * settings.intensity
         let friction = 0.60 * (1.0 - f)
@@ -1014,7 +1114,6 @@ final class PhotoMotionEngine: ObservableObject {
                 let driveForce = 2.15 * settings.intensity * accMul
                 switch settings.autoPattern {
                 case .jogging:
-                    // Nhịp chạy bộ tưng tưng đồng bộ cho các vòng tròn
                     let stepAngle = (omega * t) * 0.5
                     let jogWave = abs(sin(stepAngle)) * 2.0 - 0.85
                     let rebound = sin(omega * t) * 0.45
@@ -1093,7 +1192,6 @@ final class PhotoMotionEngine: ObservableObject {
         return curve * settings.blinkStrength
     }
 
-    /// Mỉm cười lặp theo chu kỳ: nghỉ ở vị trí mặc định (0) -> cười nhẹ -> giữ êm -> quay lại mặc định (0)
     private func currentSmileAmount(atTime t: Float) -> Float {
         guard settings.enableSmile else { return 0 }
         let period = max(2.2, settings.smileInterval)
@@ -1101,12 +1199,18 @@ final class PhotoMotionEngine: ObservableObject {
         let smileDur: Float = 1.55
         guard phase < smileDur else { return 0 }
         let u = phase / smileDur
-        // Đường cong sin^2 mượt mà từ 0 -> 1 -> 0
         let s = sin(u * .pi)
         return (s * s) * settings.smileIntensity
     }
 
-    // MARK: - Metal Rendering
+    private func currentBreathAmount(atTime t: Float) -> Float {
+        guard settings.enableBreathing else { return 0 }
+        let period = max(1.8, 3.8 / max(0.3, settings.breathingSpeed))
+        let phase = (t / period) * 2.0 * .pi
+        return (0.5 - 0.5 * cos(phase)) * settings.breathingIntensity
+    }
+
+    // MARK: - Metal Rendering (Pass 1: Warp + Pass 2: VFX 200 Hair Strands)
 
     func render(to drawable: CAMetalDrawable, viewportSize: CGSize) {
         guard let commandQueue,
@@ -1120,18 +1224,18 @@ final class PhotoMotionEngine: ObservableObject {
         passDesc.colorAttachments[0].storeAction = .store
         passDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
-        guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: passDesc) else { return }
-        encoder.setRenderPipelineState(pipelineState)
-        encoder.setFragmentTexture(sourceTexture, index: 0)
-        encodeUniforms(encoder: encoder, time: Float(simTime), windTime: Float(windPhase))
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-        encoder.endEncoding()
+        if let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: passDesc) {
+            encodeRenderPasses(encoder: encoder, time: Float(simTime), windTime: Float(windPhase))
+            encoder.endEncoding()
+        }
 
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
     }
 
-    private func encodeUniforms(encoder: MTLRenderCommandEncoder, time: Float, windTime: Float) {
+    private func encodeRenderPasses(encoder: MTLRenderCommandEncoder, time: Float, windTime: Float) {
+        guard let pipelineState, let sourceTexture else { return }
+
         var regionArray: [MotionRegionGPU] = []
         var polarTable = [Float](repeating: 0.12, count: 16 * 360)
 
@@ -1141,6 +1245,7 @@ final class PhotoMotionEngine: ObservableObject {
                 center: SIMD2<Float>(Float(r.center.x), Float(r.center.y)),
                 radius: SIMD2<Float>(Float(r.radiusX), Float(r.radiusY)),
                 disp: SIMD2<Float>(st.dispX, st.dispY),
+                rotation: r.rotation,
                 softness: settings.softness,
                 isFreehand: r.kind == .freehand ? 1.0 : 0.0,
                 regionIndex: Int32(idx)
@@ -1153,41 +1258,63 @@ final class PhotoMotionEngine: ObservableObject {
             }
         }
         if regionArray.isEmpty {
-            regionArray.append(MotionRegionGPU(center: .zero, radius: SIMD2<Float>(0.1, 0.1), disp: .zero, softness: 0.5, isFreehand: 0, regionIndex: 0))
+            regionArray.append(MotionRegionGPU(center: .zero, radius: SIMD2<Float>(0.1, 0.1), disp: .zero, rotation: 0, softness: 0.6, isFreehand: 0, regionIndex: 0))
         }
 
         let blink = currentBlinkAmount(atTime: time)
         let smile = currentSmileAmount(atTime: time)
+        let breath = currentBreathAmount(atTime: time)
+
         var faceArray: [FaceMotionGPU] = faces.prefix(4).map { f in
-            FaceMotionGPU(
+            let chestC = SIMD2<Float>(
+                Float(f.faceBox.midX),
+                Float(min(0.92, f.faceBox.maxY + f.faceBox.height * 0.70))
+            )
+            let chestS = SIMD2<Float>(
+                Float(max(0.18, f.faceBox.width * 1.25)),
+                Float(max(0.14, f.faceBox.height * 0.85))
+            )
+            return FaceMotionGPU(
                 leftEyeCenter: SIMD2<Float>(Float(f.leftEyeCenter.x), Float(f.leftEyeCenter.y)),
                 leftEyeSize: SIMD2<Float>(Float(f.leftEyeWidth), Float(f.leftEyeHeight)),
                 rightEyeCenter: SIMD2<Float>(Float(f.rightEyeCenter.x), Float(f.rightEyeCenter.y)),
                 rightEyeSize: SIMD2<Float>(Float(f.rightEyeWidth), Float(f.rightEyeHeight)),
                 mouthCenter: SIMD2<Float>(Float(f.mouthCenter.x), Float(f.mouthCenter.y)),
                 mouthSize: SIMD2<Float>(Float(f.mouthWidth), Float(f.mouthHeight)),
+                chestCenter: chestC,
+                chestSize: chestS,
                 leftEyeAngle: f.leftEyeAngle,
                 rightEyeAngle: f.rightEyeAngle,
                 mouthAngle: f.mouthAngle,
                 blinkAmount: blink,
-                smileAmount: smile
+                smileAmount: smile,
+                breathAmount: breath
             )
         }
+
+        // Nếu không nhận diện được khuôn mặt nhưng người dùng bật nhịp thở -> dùng vùng ngực mặc định ở giữa dưới
+        if faceArray.isEmpty && settings.enableBreathing {
+            faceArray.append(FaceMotionGPU(
+                leftEyeCenter: .zero, leftEyeSize: .zero,
+                rightEyeCenter: .zero, rightEyeSize: .zero,
+                mouthCenter: .zero, mouthSize: .zero,
+                chestCenter: SIMD2<Float>(0.50, 0.64),
+                chestSize: SIMD2<Float>(0.36, 0.24),
+                leftEyeAngle: 0, rightEyeAngle: 0, mouthAngle: 0,
+                blinkAmount: 0, smileAmount: 0, breathAmount: breath
+            ))
+        }
+
         let actualFaceCount = Int32(faceArray.count)
         if faceArray.isEmpty {
             faceArray.append(FaceMotionGPU(
                 leftEyeCenter: .zero, leftEyeSize: .zero,
                 rightEyeCenter: .zero, rightEyeSize: .zero,
                 mouthCenter: .zero, mouthSize: .zero,
+                chestCenter: .zero, chestSize: .zero,
                 leftEyeAngle: 0, rightEyeAngle: 0, mouthAngle: 0,
-                blinkAmount: 0, smileAmount: 0
+                blinkAmount: 0, smileAmount: 0, breathAmount: 0
             ))
-        }
-
-        let activeStrands = settings.enableWind ? Array(hairStrands.prefix(settings.windStrandCount)) : []
-        var strandBuffer = activeStrands
-        if strandBuffer.isEmpty {
-            strandBuffer.append(HairStrandGPU(root: .zero, length: 0, baseAngle: 0, phase: 0, thickness: 0, curl: 0, opacity: 0))
         }
 
         var uniforms = MotionFrameUniforms(
@@ -1197,15 +1324,33 @@ final class PhotoMotionEngine: ObservableObject {
             windTime: windTime,
             windAmount: settings.enableWind ? settings.windIntensity : 0,
             windDir: settings.windDirection.sign,
-            strandCount: Int32(activeStrands.count),
-            hairColor: sampledHairColor
+            hairColor: blackHairColor
         )
 
+        // Pass 1: Background + Warp + Face + Breathing
+        encoder.setRenderPipelineState(pipelineState)
+        encoder.setFragmentTexture(sourceTexture, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
         encoder.setFragmentBytes(regionArray, length: MemoryLayout<MotionRegionGPU>.stride * regionArray.count, index: 1)
         encoder.setFragmentBytes(polarTable, length: MemoryLayout<Float>.stride * polarTable.count, index: 2)
         encoder.setFragmentBytes(faceArray, length: MemoryLayout<FaceMotionGPU>.stride * faceArray.count, index: 3)
-        encoder.setFragmentBytes(strandBuffer, length: MemoryLayout<HairStrandGPU>.stride * strandBuffer.count, index: 4)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+        // Pass 2: VFX 200 sợi tóc con màu đen bay tự nhiên (Instanced Triangle Strip)
+        let activeCount = settings.enableWind ? min(hairStrands.count, max(0, settings.windStrandCount)) : 0
+        if activeCount > 0, let hairPipelineState {
+            let activeStrands = Array(hairStrands.prefix(activeCount))
+            encoder.setRenderPipelineState(hairPipelineState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
+            encoder.setVertexBytes(activeStrands, length: MemoryLayout<HairStrandGPU>.stride * activeStrands.count, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
+            encoder.drawPrimitives(
+                type: .triangleStrip,
+                vertexStart: 0,
+                vertexCount: 24,
+                instanceCount: activeStrands.count
+            )
+        }
     }
 
     // MARK: - Export MP4
@@ -1216,7 +1361,7 @@ final class PhotoMotionEngine: ObservableObject {
         durationSeconds: Double,
         progressHandler: @escaping (Double) -> Void
     ) async throws -> URL {
-        guard let device, let commandQueue, let pipelineState, let sourceTexture else {
+        guard let device, let commandQueue, pipelineState != nil, sourceTexture != nil else {
             throw NSError(domain: "PhotoMotion", code: -1, userInfo: [NSLocalizedDescriptionKey: "Thiết bị không hỗ trợ Metal render."])
         }
 
@@ -1304,10 +1449,7 @@ final class PhotoMotionEngine: ObservableObject {
             passDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
             if let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: passDesc) {
-                encoder.setRenderPipelineState(pipelineState)
-                encoder.setFragmentTexture(sourceTexture, index: 0)
-                encodeUniforms(encoder: encoder, time: Float(simTime), windTime: Float(windPhase))
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                encodeRenderPasses(encoder: encoder, time: Float(simTime), windTime: Float(windPhase))
                 encoder.endEncoding()
             }
             cmdBuffer.commit()

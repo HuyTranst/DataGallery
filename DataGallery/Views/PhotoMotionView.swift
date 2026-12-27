@@ -68,8 +68,10 @@ private enum ActiveCanvasDrag {
     case drawFreehand
     case poke
     case moveRegion(UUID, startCenter: CGPoint, startLocation: CGPoint)
-    case resizeCorner(UUID, center: CGPoint)
+    case resizeCorner(UUID, center: CGPoint, rotation: Float)
+    case rotateRegion(UUID, centerView: CGPoint)
     case moveFaceLandmark(EyeCalibTarget, startPoint: CGPoint, startLocation: CGPoint)
+    case moveHairAnchor(isRight: Bool, startAnchor: CGPoint, startLocation: CGPoint)
 }
 
 /// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
@@ -372,15 +374,19 @@ struct PhotoMotionView: View {
                 if region.kind == .circle {
                     let w = region.radiusX * 2 * rect.width
                     let h = region.radiusY * 2 * rect.height
-                    let box = CGRect(x: cx - w * 0.5, y: cy - h * 0.5, width: w, height: h)
+                    let box = CGRect(x: -w * 0.5, y: -h * 0.5, width: w, height: h)
+
+                    var ctx = context
+                    ctx.translateBy(x: cx, y: cy)
+                    ctx.rotate(by: Angle(radians: Double(region.rotation)))
 
                     let fillColor = (isSelected ? Color.cyan : Color.white).opacity(isSelected ? 0.12 : 0.06)
                     let strokeColor = isSelected ? Color.cyan : Color.white.opacity(0.75)
-                    context.fill(Path(ellipseIn: box), with: .color(fillColor))
-                    context.stroke(Path(ellipseIn: box), with: .color(strokeColor), lineWidth: isSelected ? 2.2 : 1.4)
+                    ctx.fill(Path(ellipseIn: box), with: .color(fillColor))
+                    ctx.stroke(Path(ellipseIn: box), with: .color(strokeColor), lineWidth: isSelected ? 2.2 : 1.4)
 
                     if isSelected {
-                        context.stroke(
+                        ctx.stroke(
                             Path(box),
                             with: .color(Color.cyan.opacity(0.55)),
                             style: StrokeStyle(lineWidth: 1, dash: [4, 4])
@@ -393,9 +399,18 @@ struct PhotoMotionView: View {
                         ]
                         for c in corners {
                             let handleRect = CGRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16)
-                            context.fill(Path(ellipseIn: handleRect), with: .color(.cyan))
-                            context.stroke(Path(ellipseIn: handleRect), with: .color(.black), lineWidth: 1.5)
+                            ctx.fill(Path(ellipseIn: handleRect), with: .color(.cyan))
+                            ctx.stroke(Path(ellipseIn: handleRect), with: .color(.black), lineWidth: 1.5)
                         }
+                        // Tay cầm xoay phía trên vòng tròn
+                        let rotPt = CGPoint(x: 0, y: box.minY - 24)
+                        var stem = Path()
+                        stem.move(to: CGPoint(x: 0, y: box.minY))
+                        stem.addLine(to: rotPt)
+                        ctx.stroke(stem, with: .color(.yellow), lineWidth: 1.5)
+                        let rotRect = CGRect(x: rotPt.x - 9, y: rotPt.y - 9, width: 18, height: 18)
+                        ctx.fill(Path(ellipseIn: rotRect), with: .color(.yellow))
+                        ctx.stroke(Path(ellipseIn: rotRect), with: .color(.black), lineWidth: 1.5)
                     }
                 } else if region.freehandPoints.count >= 3 {
                     var path = Path()
@@ -409,6 +424,18 @@ struct PhotoMotionView: View {
                     let strokeColor = isSelected ? Color.green : Color.white.opacity(0.75)
                     context.fill(path, with: .color(fillColor))
                     context.stroke(path, with: .color(strokeColor), lineWidth: isSelected ? 2.2 : 1.4)
+                }
+            }
+
+            // Hiển thị 2 điểm neo kéo tay cho 2 cụm tóc con khi đang bật VFX tóc bay
+            if engine.settings.enableWind {
+                let anchors = [engine.settings.leftHairAnchor, engine.settings.rightHairAnchor]
+                for a in anchors {
+                    let ax = rect.minX + a.x * rect.width
+                    let ay = rect.minY + a.y * rect.height
+                    let r = CGRect(x: ax - 10, y: ay - 10, width: 20, height: 20)
+                    context.fill(Path(ellipseIn: r), with: .color(Color.orange.opacity(0.88)))
+                    context.stroke(Path(ellipseIn: r), with: .color(.white), lineWidth: 1.8)
                 }
             }
         }
@@ -488,7 +515,7 @@ struct PhotoMotionView: View {
                         return
                     }
 
-                    // 1. Kiểm tra chạm vào 4 góc của vòng tròn đang chọn
+                    // 1. Kiểm tra chạm vào tay cầm xoay hoặc 4 góc của vòng tròn đang chọn
                     if let selID = engine.selectedRegionID,
                        let sel = engine.regions.first(where: { $0.id == selID }),
                        sel.kind == .circle {
@@ -496,17 +523,47 @@ struct PhotoMotionView: View {
                         let cy = rect.minY + sel.center.y * rect.height
                         let hw = sel.radiusX * rect.width
                         let hh = sel.radiusY * rect.height
-                        let corners = [
-                            CGPoint(x: cx - hw, y: cy - hh),
-                            CGPoint(x: cx + hw, y: cy - hh),
-                            CGPoint(x: cx - hw, y: cy + hh),
-                            CGPoint(x: cx + hw, y: cy + hh)
+                        let c = CGFloat(cos(sel.rotation)), s = CGFloat(sin(sel.rotation))
+
+                        let rotLocal = CGPoint(x: 0, y: -hh - 24)
+                        let rotWorld = CGPoint(x: cx + rotLocal.x * c - rotLocal.y * s, y: cy + rotLocal.x * s + rotLocal.y * c)
+                        if hypot(val.startLocation.x - rotWorld.x, val.startLocation.y - rotWorld.y) <= 28 {
+                            activeDrag = .rotateRegion(sel.id, centerView: CGPoint(x: cx, y: cy))
+                            return
+                        }
+
+                        let localCorners = [
+                            CGPoint(x: -hw, y: -hh),
+                            CGPoint(x: hw, y: -hh),
+                            CGPoint(x: -hw, y: hh),
+                            CGPoint(x: hw, y: hh)
                         ]
-                        for cPt in corners {
+                        for lc in localCorners {
+                            let cPt = CGPoint(x: cx + lc.x * c - lc.y * s, y: cy + lc.x * s + lc.y * c)
                             if hypot(val.startLocation.x - cPt.x, val.startLocation.y - cPt.y) <= 28 {
-                                activeDrag = .resizeCorner(sel.id, center: sel.center)
+                                activeDrag = .resizeCorner(sel.id, center: sel.center, rotation: sel.rotation)
                                 return
                             }
+                        }
+                    }
+
+                    // 1b. Kiểm tra chạm vào 2 điểm neo cụm tóc con (nếu đang bật VFX tóc bay)
+                    if engine.settings.enableWind {
+                        let lPt = CGPoint(
+                            x: rect.minX + engine.settings.leftHairAnchor.x * rect.width,
+                            y: rect.minY + engine.settings.leftHairAnchor.y * rect.height
+                        )
+                        if hypot(val.startLocation.x - lPt.x, val.startLocation.y - lPt.y) <= 26 {
+                            activeDrag = .moveHairAnchor(isRight: false, startAnchor: engine.settings.leftHairAnchor, startLocation: val.startLocation)
+                            return
+                        }
+                        let rPt = CGPoint(
+                            x: rect.minX + engine.settings.rightHairAnchor.x * rect.width,
+                            y: rect.minY + engine.settings.rightHairAnchor.y * rect.height
+                        )
+                        if hypot(val.startLocation.x - rPt.x, val.startLocation.y - rPt.y) <= 26 {
+                            activeDrag = .moveHairAnchor(isRight: true, startAnchor: engine.settings.rightHairAnchor, startLocation: val.startLocation)
+                            return
                         }
                     }
 
@@ -555,10 +612,31 @@ struct PhotoMotionView: View {
                         }
                     }
                     engine.regions[idx].center = newCenter
-                case .resizeCorner(let id, let center):
+                case .resizeCorner(let id, let center, let rot):
                     guard let idx = engine.regions.firstIndex(where: { $0.id == id }) else { return }
-                    engine.regions[idx].radiusX = min(0.45, max(0.04, abs(normPt.x - center.x)))
-                    engine.regions[idx].radiusY = min(0.45, max(0.04, abs(normPt.y - center.y)))
+                    let vx = (normPt.x - center.x) * rect.width
+                    let vy = (normPt.y - center.y) * rect.height
+                    let c = CGFloat(cos(-rot)), s = CGFloat(sin(-rot))
+                    let lx = abs(vx * c - vy * s) / max(1, rect.width)
+                    let ly = abs(vx * s + vy * c) / max(1, rect.height)
+                    engine.regions[idx].radiusX = min(0.45, max(0.04, lx))
+                    engine.regions[idx].radiusY = min(0.45, max(0.04, ly))
+                case .rotateRegion(let id, let centerView):
+                    guard let idx = engine.regions.firstIndex(where: { $0.id == id }) else { return }
+                    let ang = Float(atan2(val.location.y - centerView.y, val.location.x - centerView.x) + .pi / 2)
+                    engine.regions[idx].rotation = ang
+                case .moveHairAnchor(let isRight, let startAnchor, let startLoc):
+                    let dxN = (val.location.x - startLoc.x) / max(1, rect.width)
+                    let dyN = (val.location.y - startLoc.y) / max(1, rect.height)
+                    let pt = CGPoint(
+                        x: min(0.96, max(0.04, startAnchor.x + dxN)),
+                        y: min(0.96, max(0.04, startAnchor.y + dyN))
+                    )
+                    if isRight {
+                        engine.settings.rightHairAnchor = pt
+                    } else {
+                        engine.settings.leftHairAnchor = pt
+                    }
                 case .moveFaceLandmark(let target, let startPt, let startNorm):
                     guard !engine.faces.isEmpty else { return }
                     let nx = min(0.96, max(0.04, startPt.x + (normPt.x - startNorm.x)))
@@ -839,11 +917,36 @@ struct PhotoMotionView: View {
 
                 Divider().background(Color.white.opacity(0.2))
 
-                Toggle("VFX Sợi tóc con bay nhẹ", isOn: $engine.settings.enableWind)
+                Toggle("Nhịp thở nhẹ (Cổ → Ngực)", isOn: $engine.settings.enableBreathing)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+
+                if engine.settings.enableBreathing {
+                    sliderRow(
+                        title: "Độ sâu thở",
+                        value: $engine.settings.breathingIntensity,
+                        range: 0.1...1.5,
+                        label: String(format: "%.1fx", engine.settings.breathingIntensity)
+                    )
+                    sliderRow(
+                        title: "Nhịp thở",
+                        value: $engine.settings.breathingSpeed,
+                        range: 0.5...2.0,
+                        label: String(format: "%.1fx", engine.settings.breathingSpeed)
+                    )
+                }
+
+                Divider().background(Color.white.opacity(0.2))
+
+                Toggle("VFX Tóc con đen bay nhẹ", isOn: $engine.settings.enableWind)
                     .font(.subheadline)
                     .foregroundColor(.white)
 
                 if engine.settings.enableWind {
+                    Text("Kéo 2 chấm cam trên ảnh để đặt vị trí 2 bên tóc, rồi bấm Lưu.")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+
                     Picker("Hướng gió", selection: $engine.settings.windDirection) {
                         ForEach(WindDirection.allCases) { d in
                             Text(d.rawValue).tag(d)
@@ -855,10 +958,10 @@ struct PhotoMotionView: View {
                         title: "Số sợi tóc",
                         value: Binding(
                             get: { Float(engine.settings.windStrandCount) },
-                            set: { engine.settings.windStrandCount = Int($0.rounded()) }
+                            set: { engine.settings.windStrandCount = Int(($0 / 10).rounded() * 10) }
                         ),
-                        range: 3...14,
-                        label: "\(engine.settings.windStrandCount) sợi"
+                        range: 20...200,
+                        label: "\(engine.settings.windStrandCount / 2)/bên"
                     )
                     sliderRow(
                         title: "Độ mạnh gió",
