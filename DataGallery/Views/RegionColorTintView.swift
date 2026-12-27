@@ -253,6 +253,7 @@ private final class RegionColorRenderer: ObservableObject {
     private let queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
     private var texture: MTLTexture?
+    private var polarBuffer: MTLBuffer?
 
     init(image: UIImage) {
         let norm = Self.normalize(image)
@@ -275,12 +276,39 @@ private final class RegionColorRenderer: ObservableObject {
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         pipeline = try? device.makeRenderPipelineState(descriptor: desc)
 
-        if let cg = sourceImage.cgImage {
-            texture = try? MTKTextureLoader(device: device).newTexture(cgImage: cg, options: [
-                .SRGB: false,
-                .origin: MTKTextureLoader.Origin.topLeft
-            ])
-        }
+        polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 16 * 360, options: .storageModeShared)
+        texture = Self.makeBGRA8Texture(device: device, image: sourceImage)
+    }
+
+    /// Tạo MTLTexture bgra8Unorm trực tiếp qua CGContext (tương thích 100% mọi ảnh HEIC/P3/Grayscale/CIImage)
+    private static func makeBGRA8Texture(device: MTLDevice, image: UIImage) -> MTLTexture? {
+        let w = max(1, Int(image.size.width.rounded()))
+        let h = max(1, Int(image.size.height.rounded()))
+        let bpr = w * 4
+        var raw = [UInt8](repeating: 0, count: bpr * h)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let ctx = CGContext(
+            data: &raw,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bpr,
+            space: cs,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        UIGraphicsPushContext(ctx)
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
+        image.draw(in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+        UIGraphicsPopContext()
+
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        td.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: td) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
+        return tex
     }
 
     private var aspectRatio: CGFloat {
@@ -422,7 +450,10 @@ private final class RegionColorRenderer: ObservableObject {
         )
         enc.setFragmentBytes(&uniforms, length: MemoryLayout<TintUniforms>.stride, index: 0)
         enc.setFragmentBytes(gpuRegions, length: MemoryLayout<TintRegionGPU>.stride * gpuRegions.count, index: 1)
-        enc.setFragmentBytes(polarTable, length: MemoryLayout<Float>.stride * polarTable.count, index: 2)
+        if let polarBuffer {
+            memcpy(polarBuffer.contents(), polarTable, MemoryLayout<Float>.stride * polarTable.count)
+            enc.setFragmentBuffer(polarBuffer, offset: 0, index: 2)
+        }
     }
 
     private static func normalize(_ img: UIImage) -> UIImage {
@@ -441,6 +472,7 @@ private struct RegionTintCanvasView: UIViewRepresentable {
     func makeUIView(context: Context) -> MTKView {
         let v = MTKView()
         v.device = renderer.device
+        v.colorPixelFormat = .bgra8Unorm
         v.framebufferOnly = false
         v.preferredFramesPerSecond = 60
         v.isPaused = false

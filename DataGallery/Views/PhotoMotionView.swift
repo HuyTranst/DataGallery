@@ -1,6 +1,60 @@
 import SwiftUI
 import MetalKit
 import Photos
+import AVFoundation
+
+/// Bộ phát nhạc nền lặp lại cho Motion (đọc từ cài đặt `selectedMotionMusicFilename`)
+@MainActor
+final class MotionMusicLoopPlayer: ObservableObject {
+    private var player: AVPlayer?
+    private var endObserver: NSObjectProtocol?
+    private var activeFilename: String = ""
+
+    func sync(filename: String, enabled: Bool, isPlaying: Bool) {
+        guard enabled, isPlaying, !filename.isEmpty else {
+            stop()
+            return
+        }
+        let musicURL = DataManager.shared.musicDirectoryURL.appendingPathComponent(filename)
+        guard FileManager.default.fileExists(atPath: musicURL.path) else {
+            stop()
+            return
+        }
+        if let player, activeFilename == filename {
+            player.play()
+            return
+        }
+        stop()
+        activeFilename = filename
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+
+        let item = AVPlayerItem(url: musicURL)
+        let av = AVPlayer(playerItem: item)
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { _ in
+            av.seek(to: .zero) { _ in
+                av.play()
+            }
+        }
+        player = av
+        av.play()
+    }
+
+    func stop() {
+        player?.pause()
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        endObserver = nil
+        player = nil
+        activeFilename = ""
+    }
+}
 
 /// Khung hiển thị Metal 60 FPS cho hiệu ứng Motion trên ảnh
 struct MotionMetalCanvas: UIViewRepresentable {
@@ -9,6 +63,7 @@ struct MotionMetalCanvas: UIViewRepresentable {
     func makeUIView(context: Context) -> MTKView {
         let mtkView = MTKView()
         mtkView.device = engine.device
+        mtkView.colorPixelFormat = .bgra8Unorm
         mtkView.framebufferOnly = false
         mtkView.preferredFramesPerSecond = 60
         mtkView.isPaused = false
@@ -72,6 +127,7 @@ private enum ActiveCanvasDrag {
     case rotateRegion(UUID, centerView: CGPoint)
     case moveFaceLandmark(EyeCalibTarget, startPoint: CGPoint, startLocation: CGPoint)
     case moveHairAnchor(isRight: Bool, startAnchor: CGPoint, startLocation: CGPoint)
+    case rotateHairAnchor(isRight: Bool, anchorView: CGPoint)
 }
 
 /// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
@@ -83,7 +139,11 @@ struct PhotoMotionView: View {
     var onExportedVideo: ((URL) -> Void)?
     var onSavedMotion: (() -> Void)?
 
+    @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
+
     @StateObject private var engine: PhotoMotionEngine
+    @StateObject private var musicPlayer = MotionMusicLoopPlayer()
     @State private var activeTab: MotionEditorTab = .regions
     @State private var showOverlay: Bool = true
     @State private var isFreehandMode: Bool = false
@@ -203,9 +263,17 @@ struct PhotoMotionView: View {
             if engine.faces.isEmpty {
                 engine.detectFaces()
             }
+            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
         }
         .onDisappear {
             engine.stopSensors()
+            musicPlayer.stop()
+        }
+        .onChange(of: motionMusicEnabled) { _ in
+            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
+        }
+        .onChange(of: engine.isPlaying) { playing in
+            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: playing)
         }
         .alert("Thông báo", isPresented: Binding(
             get: { exportAlertMessage != nil },
@@ -263,6 +331,19 @@ struct PhotoMotionView: View {
                         .foregroundColor(.white)
                         .frame(width: 34, height: 34)
                         .background(Color.white.opacity(0.15))
+                        .clipShape(Circle())
+                }
+            }
+
+            if !selectedMotionMusicFilename.isEmpty {
+                Button {
+                    motionMusicEnabled.toggle()
+                } label: {
+                    Image(systemName: motionMusicEnabled ? "music.note" : "speaker.slash.fill")
+                        .font(.subheadline)
+                        .foregroundColor(motionMusicEnabled ? .black : .white)
+                        .frame(width: 34, height: 34)
+                        .background(motionMusicEnabled ? Color.yellow : Color.white.opacity(0.15))
                         .clipShape(Circle())
                 }
             }
@@ -427,14 +508,30 @@ struct PhotoMotionView: View {
                 }
             }
 
-            // Hiển thị 2 điểm neo kéo tay cho 2 cụm tóc con khi đang bật VFX tóc bay
+            // Hiển thị 2 điểm neo kéo tay + tay cầm xoay cho 2 cụm tóc con khi đang bật VFX tóc bay
             if engine.settings.enableWind {
-                let anchors = [engine.settings.leftHairAnchor, engine.settings.rightHairAnchor]
-                for a in anchors {
+                let items: [(CGPoint, Float)] = [
+                    (engine.settings.leftHairAnchor, engine.settings.leftHairRotation),
+                    (engine.settings.rightHairAnchor, engine.settings.rightHairRotation)
+                ]
+                for (a, rot) in items {
                     let ax = rect.minX + a.x * rect.width
                     let ay = rect.minY + a.y * rect.height
+                    // Tay cầm xoay nối với gốc tóc
+                    let rotAngle = Double(rot) + Double.pi * 0.5
+                    let handleX = ax + CGFloat(cos(rotAngle)) * 34
+                    let handleY = ay + CGFloat(sin(rotAngle)) * 34
+                    var stem = Path()
+                    stem.move(to: CGPoint(x: ax, y: ay))
+                    stem.addLine(to: CGPoint(x: handleX, y: handleY))
+                    context.stroke(stem, with: .color(.yellow), lineWidth: 1.5)
+
+                    let hr = CGRect(x: handleX - 8, y: handleY - 8, width: 16, height: 16)
+                    context.fill(Path(ellipseIn: hr), with: .color(.yellow))
+                    context.stroke(Path(ellipseIn: hr), with: .color(.black), lineWidth: 1.2)
+
                     let r = CGRect(x: ax - 10, y: ay - 10, width: 20, height: 20)
-                    context.fill(Path(ellipseIn: r), with: .color(Color.orange.opacity(0.88)))
+                    context.fill(Path(ellipseIn: r), with: .color(Color.orange.opacity(0.9)))
                     context.stroke(Path(ellipseIn: r), with: .color(.white), lineWidth: 1.8)
                 }
             }
@@ -547,20 +644,33 @@ struct PhotoMotionView: View {
                         }
                     }
 
-                    // 1b. Kiểm tra chạm vào 2 điểm neo cụm tóc con (nếu đang bật VFX tóc bay)
+                    // 1b. Kiểm tra chạm vào tay cầm xoay hoặc chấm cam di chuyển của 2 cụm tóc con
                     if engine.settings.enableWind {
                         let lPt = CGPoint(
                             x: rect.minX + engine.settings.leftHairAnchor.x * rect.width,
                             y: rect.minY + engine.settings.leftHairAnchor.y * rect.height
                         )
+                        let lRotAng = Double(engine.settings.leftHairRotation) + Double.pi * 0.5
+                        let lRotHandle = CGPoint(x: lPt.x + CGFloat(cos(lRotAng)) * 34, y: lPt.y + CGFloat(sin(lRotAng)) * 34)
+                        if hypot(val.startLocation.x - lRotHandle.x, val.startLocation.y - lRotHandle.y) <= 24 {
+                            activeDrag = .rotateHairAnchor(isRight: false, anchorView: lPt)
+                            return
+                        }
                         if hypot(val.startLocation.x - lPt.x, val.startLocation.y - lPt.y) <= 26 {
                             activeDrag = .moveHairAnchor(isRight: false, startAnchor: engine.settings.leftHairAnchor, startLocation: val.startLocation)
                             return
                         }
+
                         let rPt = CGPoint(
                             x: rect.minX + engine.settings.rightHairAnchor.x * rect.width,
                             y: rect.minY + engine.settings.rightHairAnchor.y * rect.height
                         )
+                        let rRotAng = Double(engine.settings.rightHairRotation) + Double.pi * 0.5
+                        let rRotHandle = CGPoint(x: rPt.x + CGFloat(cos(rRotAng)) * 34, y: rPt.y + CGFloat(sin(rRotAng)) * 34)
+                        if hypot(val.startLocation.x - rRotHandle.x, val.startLocation.y - rRotHandle.y) <= 24 {
+                            activeDrag = .rotateHairAnchor(isRight: true, anchorView: rPt)
+                            return
+                        }
                         if hypot(val.startLocation.x - rPt.x, val.startLocation.y - rPt.y) <= 26 {
                             activeDrag = .moveHairAnchor(isRight: true, startAnchor: engine.settings.rightHairAnchor, startLocation: val.startLocation)
                             return
@@ -636,6 +746,13 @@ struct PhotoMotionView: View {
                         engine.settings.rightHairAnchor = pt
                     } else {
                         engine.settings.leftHairAnchor = pt
+                    }
+                case .rotateHairAnchor(let isRight, let anchorView):
+                    let ang = Float(atan2(val.location.y - anchorView.y, val.location.x - anchorView.x) - .pi / 2)
+                    if isRight {
+                        engine.settings.rightHairRotation = ang
+                    } else {
+                        engine.settings.leftHairRotation = ang
                     }
                 case .moveFaceLandmark(let target, let startPt, let startNorm):
                     guard !engine.faces.isEmpty else { return }
@@ -1135,7 +1252,10 @@ struct SavedPhotoMotionPlayerView: View {
     let isFullScreenFill: Bool
     var onSingleTap: () -> Void
 
+    @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
     @StateObject private var engine: PhotoMotionEngine
+    @StateObject private var musicPlayer = MotionMusicLoopPlayer()
 
     init(url: URL, isActive: Bool, isFullScreenFill: Bool, onSingleTap: @escaping () -> Void) {
         self.url = url
@@ -1170,10 +1290,12 @@ struct SavedPhotoMotionPlayerView: View {
         .onAppear {
             engine.isPlaying = isActive
             if isActive { engine.startSensors() }
+            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: isActive)
         }
         .onDisappear {
             engine.isPlaying = false
             engine.stopSensors()
+            musicPlayer.stop()
         }
         .onChange(of: isActive) { active in
             engine.isPlaying = active
@@ -1182,6 +1304,10 @@ struct SavedPhotoMotionPlayerView: View {
             } else {
                 engine.stopSensors()
             }
+            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: active)
+        }
+        .onChange(of: motionMusicEnabled) { _ in
+            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: isActive)
         }
     }
 

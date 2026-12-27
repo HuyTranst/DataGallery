@@ -25,6 +25,8 @@ struct MediaViewerView: View {
     @AppStorage("slideshowIntervalSeconds") private var slideshowInterval: Double = 3.0
     @AppStorage("defaultImageFullMode") private var defaultImageFullMode: Bool = false
     @AppStorage("selectedSlideshowMusicFilename") private var selectedSlideshowMusicFilename: String = ""
+    @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
     @State private var isSlideshowRunning: Bool = false
     @State private var elapsedSinceLastSlide: Double = 0
     @State private var showingSlideshowSheet: Bool = false
@@ -429,6 +431,23 @@ struct MediaViewerView: View {
                             .padding(.vertical, 8)
                             .background(isMotionPlaybackEnabled ? Color.cyan : Color.white.opacity(0.2))
                             .clipShape(Capsule())
+                        }
+
+                        if !selectedMotionMusicFilename.isEmpty {
+                            Button {
+                                motionMusicEnabled.toggle()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: motionMusicEnabled ? "music.note" : "speaker.slash.fill")
+                                    Text(motionMusicEnabled ? "Nhạc: Bật" : "Nhạc: Tắt")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .foregroundColor(motionMusicEnabled ? .black : .white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(motionMusicEnabled ? Color.yellow : Color.white.opacity(0.2))
+                                .clipShape(Capsule())
+                            }
                         }
                     }
                 }

@@ -228,6 +228,8 @@ struct MotionSettings: Codable {
     var windDirection: WindDirection = .right
     var leftHairAnchor: CGPoint = CGPoint(x: 0.32, y: 0.28)
     var rightHairAnchor: CGPoint = CGPoint(x: 0.68, y: 0.28)
+    var leftHairRotation: Float = 0
+    var rightHairRotation: Float = 0
 
     var exportDuration: Double = 6.0 // giây
 
@@ -237,7 +239,7 @@ struct MotionSettings: Codable {
         case enableSmile, smileIntensity, smileInterval
         case enableBreathing, breathingIntensity, breathingSpeed
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
-        case leftHairAnchor, rightHairAnchor, exportDuration
+        case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation, exportDuration
     }
 
     init() {}
@@ -266,6 +268,8 @@ struct MotionSettings: Codable {
         windDirection = try c.decodeIfPresent(WindDirection.self, forKey: .windDirection) ?? .right
         leftHairAnchor = try c.decodeIfPresent(CGPoint.self, forKey: .leftHairAnchor) ?? CGPoint(x: 0.32, y: 0.28)
         rightHairAnchor = try c.decodeIfPresent(CGPoint.self, forKey: .rightHairAnchor) ?? CGPoint(x: 0.68, y: 0.28)
+        leftHairRotation = try c.decodeIfPresent(Float.self, forKey: .leftHairRotation) ?? 0
+        rightHairRotation = try c.decodeIfPresent(Float.self, forKey: .rightHairRotation) ?? 0
         exportDuration = try c.decodeIfPresent(Double.self, forKey: .exportDuration) ?? 6.0
     }
 }
@@ -693,7 +697,9 @@ final class PhotoMotionEngine: ObservableObject {
     @Published var settings = MotionSettings() {
         didSet {
             if oldValue.leftHairAnchor != settings.leftHairAnchor ||
-               oldValue.rightHairAnchor != settings.rightHairAnchor {
+               oldValue.rightHairAnchor != settings.rightHairAnchor ||
+               oldValue.leftHairRotation != settings.leftHairRotation ||
+               oldValue.rightHairRotation != settings.rightHairRotation {
                 rebuildHairStrands()
             }
         }
@@ -722,6 +728,8 @@ final class PhotoMotionEngine: ObservableObject {
     private var pipelineState: MTLRenderPipelineState?
     private var hairPipelineState: MTLRenderPipelineState?
     private var sourceTexture: MTLTexture?
+    private var polarBuffer: MTLBuffer?
+    private var strandBuffer: MTLBuffer?
 
     init(image: UIImage, sourceURL: URL? = nil) {
         let normalized = Self.normalizeOrientation(image)
@@ -783,13 +791,39 @@ final class PhotoMotionEngine: ObservableObject {
             hairPipelineState = try? device.makeRenderPipelineState(descriptor: hDesc)
         }
 
-        if let cgImage = sourceImage.cgImage {
-            let loader = MTKTextureLoader(device: device)
-            sourceTexture = try? loader.newTexture(cgImage: cgImage, options: [
-                .SRGB: false,
-                .origin: MTKTextureLoader.Origin.topLeft
-            ])
-        }
+        polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 16 * 360, options: .storageModeShared)
+        strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 200, options: .storageModeShared)
+        sourceTexture = Self.makeBGRA8Texture(device: device, image: sourceImage)
+    }
+
+    private static func makeBGRA8Texture(device: MTLDevice, image: UIImage) -> MTLTexture? {
+        let w = max(1, Int(image.size.width.rounded()))
+        let h = max(1, Int(image.size.height.rounded()))
+        let bpr = w * 4
+        var raw = [UInt8](repeating: 0, count: bpr * h)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let ctx = CGContext(
+            data: &raw,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bpr,
+            space: cs,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        UIGraphicsPushContext(ctx)
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
+        image.draw(in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+        UIGraphicsPopContext()
+
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        td.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: td) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
+        return tex
     }
 
     @discardableResult
@@ -1045,15 +1079,19 @@ final class PhotoMotionEngine: ObservableObject {
                 let r4 = pseudoRand(seed * 3 + 4)
 
                 let anchor = isRight ? settings.rightHairAnchor : settings.leftHairAnchor
-                // Phân bố gốc sợi tóc dọc theo vùng thái dương -> tai -> vai để không bị chụm 1 điểm
-                let rootOffsetX = (r1 - 0.5) * 0.055 + (isRight ? 0.015 : -0.015) * r2
-                let rootOffsetY = (r2 - 0.35) * 0.14
+                let hairRot = isRight ? settings.rightHairRotation : settings.leftHairRotation
+                // Phân bố gốc sợi tóc dọc theo vùng thái dương -> tai -> vai, xoay theo góc của cụm tóc
+                let rawOffX = (r1 - 0.5) * 0.055 + (isRight ? 0.015 : -0.015) * r2
+                let rawOffY = (r2 - 0.35) * 0.14
+                let rc = cos(hairRot), rs = sin(hairRot)
+                let rootOffsetX = rawOffX * rc - rawOffY * rs
+                let rootOffsetY = rawOffX * rs + rawOffY * rc
                 let rx = Float(min(0.97, max(0.03, anchor.x + CGFloat(rootOffsetX))))
                 let ry = Float(min(0.97, max(0.03, anchor.y + CGFloat(rootOffsetY))))
 
-                // Hướng rủ xuống dưới (pi/2) hơi chếch ra ngoài, phần ngọn tản rộng riêng từng sợi
+                // Hướng rủ xuống dưới (pi/2) cộng thêm góc xoay cụm tóc, phần ngọn tản rộng riêng từng sợi
                 let sideSign: Float = isRight ? -1.0 : 1.0
-                let baseAngle = Float.pi * 0.5 + sideSign * (0.05 + (r3 - 0.35) * 0.42)
+                let baseAngle = Float.pi * 0.5 + hairRot + sideSign * (0.05 + (r3 - 0.35) * 0.42)
                 let spread = (r4 - 0.5) * 0.55 + (isRight ? 0.10 : -0.10) * r1
                 let len = (0.09 + r3 * 0.15) * scaleLen
                 let thick: Float = 0.0008 + r4 * 0.0010
@@ -1332,17 +1370,25 @@ final class PhotoMotionEngine: ObservableObject {
         encoder.setFragmentTexture(sourceTexture, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
         encoder.setFragmentBytes(regionArray, length: MemoryLayout<MotionRegionGPU>.stride * regionArray.count, index: 1)
-        encoder.setFragmentBytes(polarTable, length: MemoryLayout<Float>.stride * polarTable.count, index: 2)
+        if let polarBuffer {
+            memcpy(polarBuffer.contents(), polarTable, MemoryLayout<Float>.stride * polarTable.count)
+            encoder.setFragmentBuffer(polarBuffer, offset: 0, index: 2)
+        }
         encoder.setFragmentBytes(faceArray, length: MemoryLayout<FaceMotionGPU>.stride * faceArray.count, index: 3)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
-        // Pass 2: VFX 200 sợi tóc con màu đen bay tự nhiên (Instanced Triangle Strip)
+        // Pass 2: VFX 200 sợi tóc con màu đen bay tự nhiên (Instanced Triangle Strip qua MTLBuffer)
         let activeCount = settings.enableWind ? min(hairStrands.count, max(0, settings.windStrandCount)) : 0
-        if activeCount > 0, let hairPipelineState {
+        if activeCount > 0, let hairPipelineState, let strandBuffer {
             let activeStrands = Array(hairStrands.prefix(activeCount))
+            activeStrands.withUnsafeBytes { ptr in
+                if let src = ptr.baseAddress {
+                    memcpy(strandBuffer.contents(), src, ptr.count)
+                }
+            }
             encoder.setRenderPipelineState(hairPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
-            encoder.setVertexBytes(activeStrands, length: MemoryLayout<HairStrandGPU>.stride * activeStrands.count, index: 1)
+            encoder.setVertexBuffer(strandBuffer, offset: 0, index: 1)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
             encoder.drawPrimitives(
                 type: .triangleStrip,

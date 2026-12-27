@@ -16,6 +16,8 @@ struct SettingsView: View {
     @AppStorage("gridColumnCount") private var gridColumnCount: Int = 3
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
     @AppStorage("selectedSlideshowMusicFilename") private var selectedSlideshowMusicFilename: String = ""
+    @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
     @AppStorage("aiVoiceProvider") private var aiVoiceProviderRaw: String = AIVoiceProvider.edgeHoaiMy.rawValue
     @AppStorage("openAIAPIKey") private var openAIAPIKey: String = ""
@@ -72,6 +74,15 @@ struct SettingsView: View {
                             Text(fileURL.lastPathComponent).tag(fileURL.lastPathComponent)
                         }
                     }
+
+                    Picker("Nhạc nền cho Motion", selection: $selectedMotionMusicFilename) {
+                        Text("Không phát nhạc").tag("")
+                        ForEach(dataManager.musicFiles, id: \.self) { fileURL in
+                            Text(fileURL.lastPathComponent).tag(fileURL.lastPathComponent)
+                        }
+                    }
+
+                    Toggle("Bật nhạc mặc định cho Motion", isOn: $motionMusicEnabled)
                 } header: {
                     Text("Trình xem Ảnh & Lưới")
                 }
