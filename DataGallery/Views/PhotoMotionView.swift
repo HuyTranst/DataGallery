@@ -2,6 +2,7 @@ import SwiftUI
 import MetalKit
 import Photos
 import AVFoundation
+import UniformTypeIdentifiers
 
 /// Bộ phát nhạc nền lặp lại / ngẫu nhiên cho Motion (hỗ trợ tối đa 10 bài ngẫu nhiên hoặc 1 bài mặc định)
 @MainActor
