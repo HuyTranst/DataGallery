@@ -6,6 +6,7 @@ import Metal
 import MetalKit
 import AVFoundation
 import Photos
+import ImageIO
 import simd
 
 // MARK: - Models
@@ -386,7 +387,10 @@ enum MotionPresetStore {
         DataManager.secureDataDirectoryURL.appendingPathComponent(".motion_presets", isDirectory: true)
     }
 
-    private static func presetURL(for imageURL: URL) -> URL {
+    private static var presetCacheLock = NSLock()
+    private static var cachedExistingKeys: Set<String>?
+
+    private static func safeKey(for imageURL: URL) -> String {
         let baseStd = DataManager.secureDataDirectoryURL.standardizedFileURL.path
         let imgStd = imageURL.standardizedFileURL.path
         let keySource: String
@@ -395,16 +399,36 @@ enum MotionPresetStore {
         } else {
             keySource = imageURL.lastPathComponent
         }
-        let safeKey = Data(keySource.utf8)
+        return Data(keySource.utf8)
             .base64EncodedString()
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "=", with: "")
-        return presetsDirectoryURL.appendingPathComponent("\(safeKey).motion.json")
+    }
+
+    private static func presetURL(for imageURL: URL) -> URL {
+        presetsDirectoryURL.appendingPathComponent("\(safeKey(for: imageURL)).motion.json")
+    }
+
+    private static func ensureCacheLoaded() -> Set<String> {
+        if let existing = cachedExistingKeys {
+            return existing
+        }
+        let dir = presetsDirectoryURL
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        var keys = Set<String>()
+        for f in files where f.hasSuffix(".motion.json") {
+            keys.insert(String(f.dropLast(".motion.json".count)))
+        }
+        cachedExistingKeys = keys
+        return keys
     }
 
     static func hasPreset(for imageURL: URL) -> Bool {
-        FileManager.default.fileExists(atPath: presetURL(for: imageURL).path)
+        let key = safeKey(for: imageURL)
+        presetCacheLock.lock()
+        defer { presetCacheLock.unlock() }
+        return ensureCacheLoaded().contains(key)
     }
 
     static func load(for imageURL: URL) -> MotionPresetData? {
@@ -424,6 +448,12 @@ enum MotionPresetStore {
         guard let data = try? JSONEncoder().encode(preset) else { return false }
         do {
             try data.write(to: url, options: .atomic)
+            let key = safeKey(for: imageURL)
+            presetCacheLock.lock()
+            var keys = ensureCacheLoaded()
+            keys.insert(key)
+            cachedExistingKeys = keys
+            presetCacheLock.unlock()
             return true
         } catch {
             return false
@@ -432,6 +462,12 @@ enum MotionPresetStore {
 
     static func deletePreset(for imageURL: URL) {
         try? FileManager.default.removeItem(at: presetURL(for: imageURL))
+        let key = safeKey(for: imageURL)
+        presetCacheLock.lock()
+        var keys = ensureCacheLoaded()
+        keys.remove(key)
+        cachedExistingKeys = keys
+        presetCacheLock.unlock()
     }
 }
 
@@ -1131,6 +1167,63 @@ fragment float4 smokePlumeFragmentShader(
 }
 """
 
+// MARK: - Shared Metal Shader Library & Pipelines (biên dịch 1 lần duy nhất)
+
+private final class MotionMetalShared {
+    static let shared = MotionMetalShared()
+
+    let device: MTLDevice?
+    let commandQueue: MTLCommandQueue?
+    let pipelineState: MTLRenderPipelineState?
+    let hairPipelineState: MTLRenderPipelineState?
+    let leafPipelineState: MTLRenderPipelineState?
+    let smokePipelineState: MTLRenderPipelineState?
+
+    private init() {
+        let dev = MTLCreateSystemDefaultDevice()
+        self.device = dev
+        self.commandQueue = dev?.makeCommandQueue()
+
+        guard let dev,
+              let library = try? dev.makeLibrary(source: motionMetalShaderSource, options: nil),
+              let vFunc = library.makeFunction(name: "motionVertexShader"),
+              let fFunc = library.makeFunction(name: "motionFragmentShader") else {
+            self.pipelineState = nil
+            self.hairPipelineState = nil
+            self.leafPipelineState = nil
+            self.smokePipelineState = nil
+            return
+        }
+
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vFunc
+        desc.fragmentFunction = fFunc
+        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        self.pipelineState = try? dev.makeRenderPipelineState(descriptor: desc)
+
+        func makeAlphaPipeline(vertexName: String, fragmentName: String) -> MTLRenderPipelineState? {
+            guard let vf = library.makeFunction(name: vertexName),
+                  let ff = library.makeFunction(name: fragmentName) else { return nil }
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = vf
+            d.fragmentFunction = ff
+            d.colorAttachments[0].pixelFormat = .bgra8Unorm
+            d.colorAttachments[0].isBlendingEnabled = true
+            d.colorAttachments[0].rgbBlendOperation = .add
+            d.colorAttachments[0].alphaBlendOperation = .add
+            d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+            d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            d.colorAttachments[0].sourceAlphaBlendFactor = .one
+            d.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try? dev.makeRenderPipelineState(descriptor: d)
+        }
+
+        self.hairPipelineState = makeAlphaPipeline(vertexName: "hairStrandVertexShader", fragmentName: "hairStrandFragmentShader")
+        self.leafPipelineState = makeAlphaPipeline(vertexName: "fallingLeafVertexShader", fragmentName: "fallingLeafFragmentShader")
+        self.smokePipelineState = makeAlphaPipeline(vertexName: "smokePlumeVertexShader", fragmentName: "smokePlumeFragmentShader")
+    }
+}
+
 // MARK: - CoreMotion + Physics + Metal Renderer Engine
 
 @MainActor
@@ -1176,13 +1269,14 @@ final class PhotoMotionEngine: ObservableObject {
     private var strandBuffer: MTLBuffer?
 
     init(image: UIImage, sourceURL: URL? = nil) {
-        let normalized = Self.normalizeOrientation(image)
+        let normalized = Self.downsampleAndNormalize(image, maxDimension: 1500)
         self.sourceImage = normalized
         self.sourceURL = sourceURL
         self.imageSize = normalized.size
 
-        self.device = MTLCreateSystemDefaultDevice()
-        self.commandQueue = device?.makeCommandQueue()
+        let shared = MotionMetalShared.shared
+        self.device = shared.device
+        self.commandQueue = shared.commandQueue
         setupMetal()
 
         if let sourceURL, let saved = MotionPresetStore.load(for: sourceURL) {
@@ -1202,104 +1296,69 @@ final class PhotoMotionEngine: ObservableObject {
         rebuildHairStrands()
     }
 
+    /// Tải ảnh đã giảm kích thước hợp lý (tối đa 1500px) bằng ImageIO để tiết kiệm RAM khi mở trong album >100 ảnh
+    static func loadOptimizedImage(from url: URL, maxDimension: CGFloat = 1500) -> UIImage {
+        let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithURL(url as CFURL, opts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension)
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        return UIImage(contentsOfFile: url.path) ?? UIImage()
+    }
+
     deinit {
         motionManager.stopDeviceMotionUpdates()
     }
 
     private func setupMetal() {
-        guard let device,
-              let library = try? device.makeLibrary(source: motionMetalShaderSource, options: nil),
-              let vFunc = library.makeFunction(name: "motionVertexShader"),
-              let fFunc = library.makeFunction(name: "motionFragmentShader") else {
-            return
-        }
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = vFunc
-        desc.fragmentFunction = fFunc
-        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
+        let shared = MotionMetalShared.shared
+        self.pipelineState = shared.pipelineState
+        self.hairPipelineState = shared.hairPipelineState
+        self.leafPipelineState = shared.leafPipelineState
+        self.smokePipelineState = shared.smokePipelineState
 
-        if let hvFunc = library.makeFunction(name: "hairStrandVertexShader"),
-           let hfFunc = library.makeFunction(name: "hairStrandFragmentShader") {
-            let hDesc = MTLRenderPipelineDescriptor()
-            hDesc.vertexFunction = hvFunc
-            hDesc.fragmentFunction = hfFunc
-            hDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-            hDesc.colorAttachments[0].isBlendingEnabled = true
-            hDesc.colorAttachments[0].rgbBlendOperation = .add
-            hDesc.colorAttachments[0].alphaBlendOperation = .add
-            hDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-            hDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-            hDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
-            hDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            hairPipelineState = try? device.makeRenderPipelineState(descriptor: hDesc)
-        }
-
-        if let lvFunc = library.makeFunction(name: "fallingLeafVertexShader"),
-           let lfFunc = library.makeFunction(name: "fallingLeafFragmentShader") {
-            let lDesc = MTLRenderPipelineDescriptor()
-            lDesc.vertexFunction = lvFunc
-            lDesc.fragmentFunction = lfFunc
-            lDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-            lDesc.colorAttachments[0].isBlendingEnabled = true
-            lDesc.colorAttachments[0].rgbBlendOperation = .add
-            lDesc.colorAttachments[0].alphaBlendOperation = .add
-            lDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-            lDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-            lDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
-            lDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            leafPipelineState = try? device.makeRenderPipelineState(descriptor: lDesc)
-        }
-
-        if let svFunc = library.makeFunction(name: "smokePlumeVertexShader"),
-           let sfFunc = library.makeFunction(name: "smokePlumeFragmentShader") {
-            let sDesc = MTLRenderPipelineDescriptor()
-            sDesc.vertexFunction = svFunc
-            sDesc.fragmentFunction = sfFunc
-            sDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-            sDesc.colorAttachments[0].isBlendingEnabled = true
-            sDesc.colorAttachments[0].rgbBlendOperation = .add
-            sDesc.colorAttachments[0].alphaBlendOperation = .add
-            sDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-            sDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-            sDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
-            sDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            smokePipelineState = try? device.makeRenderPipelineState(descriptor: sDesc)
-        }
-
+        guard let device else { return }
         polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 16 * 360, options: .storageModeShared)
         strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 700, options: .storageModeShared)
         sourceTexture = Self.makeBGRA8Texture(device: device, image: sourceImage)
     }
 
     private static func makeBGRA8Texture(device: MTLDevice, image: UIImage) -> MTLTexture? {
-        let w = max(1, Int(image.size.width.rounded()))
-        let h = max(1, Int(image.size.height.rounded()))
-        let bpr = w * 4
-        var raw = [UInt8](repeating: 0, count: bpr * h)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let ctx = CGContext(
-            data: &raw,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: bpr,
-            space: cs,
-            bitmapInfo: bitmapInfo
-        ) else { return nil }
+        autoreleasepool {
+            let w = max(1, Int(image.size.width.rounded()))
+            let h = max(1, Int(image.size.height.rounded()))
+            let bpr = w * 4
+            var raw = [UInt8](repeating: 0, count: bpr * h)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            guard let ctx = CGContext(
+                data: &raw,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: bpr,
+                space: cs,
+                bitmapInfo: bitmapInfo
+            ) else { return nil }
 
-        UIGraphicsPushContext(ctx)
-        ctx.translateBy(x: 0, y: CGFloat(h))
-        ctx.scaleBy(x: 1, y: -1)
-        image.draw(in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
-        UIGraphicsPopContext()
+            UIGraphicsPushContext(ctx)
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+            image.draw(in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+            UIGraphicsPopContext()
 
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-        td.usage = [.shaderRead]
-        guard let tex = device.makeTexture(descriptor: td) else { return nil }
-        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
-        return tex
+            let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            td.usage = [.shaderRead]
+            guard let tex = device.makeTexture(descriptor: td) else { return nil }
+            tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
+            return tex
+        }
     }
 
     @discardableResult
@@ -2107,13 +2166,21 @@ final class PhotoMotionEngine: ObservableObject {
         return outURL
     }
 
-    private static func normalizeOrientation(_ image: UIImage) -> UIImage {
-        if image.imageOrientation == .up { return image }
+    private static func downsampleAndNormalize(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let maxSide = max(image.size.width, image.size.height)
+        let scale = (maxSide > maxDimension && maxSide > 0) ? (maxDimension / maxSide) : 1.0
+        if image.imageOrientation == .up && scale >= 0.99 {
+            return image
+        }
+        let targetSize = CGSize(
+            width: max(2, (image.size.width * scale).rounded()),
+            height: max(2, (image.size.height * scale).rounded())
+        )
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
         return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: image.size))
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
     }
 }

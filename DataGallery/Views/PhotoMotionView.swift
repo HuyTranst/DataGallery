@@ -73,7 +73,9 @@ struct MotionMetalCanvas: UIViewRepresentable {
         return mtkView
     }
 
-    func updateUIView(_ uiView: MTKView, context: Context) {}
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        uiView.isPaused = !engine.isPlaying
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(engine: engine)
@@ -166,7 +168,7 @@ struct PhotoMotionView: View {
         self.item = item
         self.onExportedVideo = onExportedVideo
         self.onSavedMotion = onSavedMotion
-        let loaded = UIImage(contentsOfFile: item.url.path) ?? UIImage()
+        let loaded = PhotoMotionEngine.loadOptimizedImage(from: item.url, maxDimension: 1500)
         _engine = StateObject(wrappedValue: PhotoMotionEngine(image: loaded, sourceURL: item.url))
     }
 
@@ -1394,7 +1396,7 @@ struct PhotoMotionView: View {
     }
 }
 
-/// Trình phát Motion tự động khi duyệt ảnh trong MediaViewerView (nếu ảnh đã lưu cấu hình Motion)
+/// Trình phát Motion tự động khi duyệt ảnh trong MediaViewerView (nạp bất đồng bộ & chỉ giữ 1 engine cho trang đang xem)
 struct SavedPhotoMotionPlayerView: View {
     let url: URL
     let isActive: Bool
@@ -1403,30 +1405,36 @@ struct SavedPhotoMotionPlayerView: View {
 
     @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
     @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
-    @StateObject private var engine: PhotoMotionEngine
+    @State private var engine: PhotoMotionEngine?
+    @State private var fallbackImage: UIImage?
     @StateObject private var musicPlayer = MotionMusicLoopPlayer()
-
-    init(url: URL, isActive: Bool, isFullScreenFill: Bool, onSingleTap: @escaping () -> Void) {
-        self.url = url
-        self.isActive = isActive
-        self.isFullScreenFill = isFullScreenFill
-        self.onSingleTap = onSingleTap
-        let loaded = UIImage(contentsOfFile: url.path) ?? UIImage()
-        _engine = StateObject(wrappedValue: PhotoMotionEngine(image: loaded, sourceURL: url))
-    }
 
     var body: some View {
         GeometryReader { geo in
-            let rect = fittedOrFilledRect(
-                contentSize: engine.imageSize,
-                containerSize: geo.size,
-                fill: isFullScreenFill
-            )
             ZStack {
                 Color.black
-                MotionMetalCanvas(engine: engine)
-                    .frame(width: rect.width, height: rect.height)
-                    .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                if let engine, isActive {
+                    let rect = fittedOrFilledRect(
+                        contentSize: engine.imageSize,
+                        containerSize: geo.size,
+                        fill: isFullScreenFill
+                    )
+                    MotionMetalCanvas(engine: engine)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                } else if let fallbackImage {
+                    let rect = fittedOrFilledRect(
+                        contentSize: fallbackImage.size,
+                        containerSize: geo.size,
+                        fill: isFullScreenFill
+                    )
+                    Image(uiImage: fallbackImage)
+                        .resizable()
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                } else {
+                    ProgressView().tint(.white)
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
@@ -1436,24 +1444,35 @@ struct SavedPhotoMotionPlayerView: View {
             }
         }
         .ignoresSafeArea()
-        .onAppear {
-            engine.isPlaying = isActive
-            if isActive { engine.startSensors() }
-            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: isActive)
+        .task(id: isActive) {
+            if isActive {
+                if fallbackImage == nil {
+                    fallbackImage = await Task.detached(priority: .userInitiated) {
+                        PhotoMotionEngine.loadOptimizedImage(from: url, maxDimension: 1500)
+                    }.value
+                }
+                if engine == nil, let img = fallbackImage {
+                    let eng = PhotoMotionEngine(image: img, sourceURL: url)
+                    eng.isPlaying = true
+                    eng.startSensors()
+                    engine = eng
+                } else {
+                    engine?.isPlaying = true
+                    engine?.startSensors()
+                }
+                musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: true)
+            } else {
+                engine?.isPlaying = false
+                engine?.stopSensors()
+                engine = nil
+                musicPlayer.stop()
+            }
         }
         .onDisappear {
-            engine.isPlaying = false
-            engine.stopSensors()
+            engine?.isPlaying = false
+            engine?.stopSensors()
+            engine = nil
             musicPlayer.stop()
-        }
-        .onChange(of: isActive) { active in
-            engine.isPlaying = active
-            if active {
-                engine.startSensors()
-            } else {
-                engine.stopSensors()
-            }
-            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: active)
         }
         .onChange(of: motionMusicEnabled) { _ in
             musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: isActive)

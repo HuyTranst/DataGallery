@@ -57,10 +57,10 @@ struct MediaViewerView: View {
                         Group {
                             switch item.type {
                             case .image:
-                                if isMotionPlaybackEnabled && MotionPresetStore.hasPreset(for: item.url) {
+                                if currentIndex == index && isMotionPlaybackEnabled && MotionPresetStore.hasPreset(for: item.url) {
                                     SavedPhotoMotionPlayerView(
                                         url: item.url,
-                                        isActive: currentIndex == index,
+                                        isActive: true,
                                         isFullScreenFill: isFullScreenFill
                                     ) {
                                         withAnimation(.easeInOut(duration: 0.2)) {
