@@ -567,6 +567,13 @@ struct LeafVertexOut {
     float opacity;
 };
 
+struct SmokeVertexOut {
+    float4 position [[position]];
+    float2 puffUV;   // [-1..1]
+    float seed;
+    float opacity;
+};
+
 vertex VertexOut motionVertexShader(uint vid [[vertex_id]]) {
     float2 positions[4] = {
         float2(-1.0, -1.0),
@@ -774,38 +781,27 @@ fragment float4 motionFragmentShader(
         rgb = clamp(rgb * cloudShade + sunGlow, 0.0, 1.0);
     }
 
-    // 5. VFX: Khói sương mù sân khấu pà mịn lan tỏa (chỉnh được 20-30% bên dưới hoặc Full màn hình, không gợn sọc)
+    // 5. VFX: Luồng khói cuộn mảnh nền (không phủ mờ đều, giữ ảnh gốc sắc nét ở khoảng trống)
     if (uniforms.vfxFlags.x > 0.001) {
         float fogInt = uniforms.vfxFlags.x;
         float fogH = clamp(uniforms.vfxExtra.z, 0.18, 1.0);
         float2 stUV = float2(uv.x * aspect, uv.y);
 
-        // Chuyển động pà ra từ 2 bên và cuộn nhẹ đều mịn (không dùng ridge noise để tránh gợn)
-        float2 flowA = stUV * 1.15 + float2(-vt * 0.16, -vt * 0.05);
-        float2 flowB = stUV * 1.65 + float2(vt * 0.13, -vt * 0.04) + float2(4.1, 2.7);
-        float2 gentleWarp = float2(fbmNoise(flowA), fbmNoise(flowB)) * 0.55;
+        float2 q = float2(
+            fbmNoise(stUV * 1.8 + float2(-vt * 0.42, vt * 0.10)),
+            fbmNoise(stUV * 1.8 + float2(-vt * 0.34, -vt * 0.12) + float2(5.2, 1.3))
+        );
+        float plume = fbmNoise(stUV * 2.4 + q * 1.7 + float2(-vt * 0.55, vt * 0.06));
+        float wisps = smoothstep(0.48, 0.86, plume);
 
-        float cloudA = fbmNoise(stUV * 1.35 + gentleWarp + float2(-vt * 0.12, vt * 0.03));
-        float cloudB = fbmNoise(stUV * 2.10 - gentleWarp * 0.7 + float2(vt * 0.10, -vt * 0.02));
-        float softMist = smoothstep(0.18, 0.86, cloudA * 0.62 + cloudB * 0.38);
-
-        // Biên khói uốn lượn mềm mại theo chiều cao vfxFogHeight (0.20..0.30 ở dưới, hoặc 1.0 Full)
         float heightMask = 1.0;
         if (fogH < 0.96) {
             float topBoundary = 1.0 - fogH;
-            float waveEdge = (cloudA - 0.5) * 0.18 * fogH;
-            heightMask = smoothstep(topBoundary - 0.14 + waveEdge, min(0.99, topBoundary + 0.16 + waveEdge), uv.y);
-        } else {
-            heightMask = 0.68 + 0.32 * smoothstep(0.05, 0.85, uv.y);
+            heightMask = smoothstep(topBoundary - 0.08, min(0.99, topBoundary + 0.14), uv.y);
         }
 
-        // Lớp nền khói sân khấu mịn dày + ánh sáng tán xạ mềm
-        float baseVeil = clamp(heightMask * (0.45 + 0.55 * softMist) * 0.78 * fogInt, 0.0, 0.88);
-        float3 stageSmokeColor = mix(float3(0.84, 0.88, 0.94), float3(0.97, 0.98, 1.0), softMist);
-        rgb = mix(rgb, stageSmokeColor, baseVeil);
-
-        float3 glowScatter = stageSmokeColor * clamp(heightMask * softMist * 0.28 * fogInt, 0.0, 0.42);
-        rgb = 1.0 - (1.0 - rgb) * (1.0 - glowScatter);
+        float wispAlpha = clamp(wisps * heightMask * 0.55 * fogInt, 0.0, 0.72);
+        rgb = mix(rgb, float3(0.92, 0.95, 0.99), wispAlpha);
     }
 
     // 6. VFX: Mưa rơi điện ảnh có chiều sâu (tham khảo clip 3: tia mưa sắc nét + lớp mờ tiền cảnh + sương mưa)
@@ -1048,6 +1044,91 @@ fragment float4 fallingLeafFragmentShader(LeafVertexOut in [[stage_in]]) {
     float3 col = clamp(in.tint * halfShade * (1.0 - 0.20 * midrib), 0.0, 1.0);
     return float4(col, in.opacity * edgeAA);
 }
+
+// Pass 4: Volumetric Smoke Plumes (Những cuộn khói 3D thổi bay cuồn cuộn thực tế)
+vertex SmokeVertexOut smokePlumeVertexShader(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant MotionFrameUniforms &uniforms [[buffer(0)]]
+) {
+    float2 quad[4] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0)
+    };
+    float fi = float(iid);
+    float r1 = fract(sin(fi * 17.31 + 0.91) * 43758.5453);
+    float r2 = fract(sin(fi * 43.17 + 2.17) * 23421.6312);
+    float r3 = fract(sin(fi * 71.83 + 5.41) * 19283.4712);
+
+    float t = uniforms.vfxTime;
+    float fogH = clamp(uniforms.vfxExtra.z, 0.18, 1.0);
+    float fogInt = uniforms.vfxFlags.x;
+
+    // Chu kỳ thổi bay ngang qua màn hình (từ trái/phải thổi vào & cuộn nở to dần)
+    float speed = 0.16 + r1 * 0.14;
+    float progress = fract(r2 + t * speed);
+    float fromLeft = (iid % 2 == 0) ? 1.0 : -1.0;
+
+    float x = (fromLeft > 0.0)
+        ? (-0.25 + progress * 1.50)
+        : (1.25 - progress * 1.50);
+
+    // Chiều cao Y nằm gọn trong vùng khói (20-30% dưới hoặc toàn màn hình)
+    float minY = 1.0 - fogH * 0.88;
+    float baseY = mix(minY, 0.98, r3);
+    float rise = -progress * 0.16 * fogH + sin(t * 1.3 + fi) * 0.03;
+    float y = baseY + rise;
+
+    // Cuộn khói nở to và xoay tròn khi thổi bay
+    float size = (0.16 + r2 * 0.14) * (0.65 + 0.85 * progress) * (0.75 + 0.35 * fogH);
+    float spin = r1 * 6.283 + t * fromLeft * (0.35 + r3 * 0.35);
+
+    float2 local = quad[vid];
+    float cs = cos(spin), sn = sin(spin);
+    float2 rotLocal = float2(local.x * cs - local.y * sn, local.x * sn + local.y * cs);
+
+    float aspect = uniforms.imageSize.x / max(1.0, uniforms.imageSize.y);
+    float2 uvPos = float2(x + (rotLocal.x * size) / aspect, y + rotLocal.y * size);
+    float2 ndc = float2(uvPos.x * 2.0 - 1.0, 1.0 - uvPos.y * 2.0);
+
+    // Fade vào/ra mượt theo vòng đời luồng khói
+    float lifeFade = sin(progress * 3.14159265);
+    SmokeVertexOut out;
+    out.position = float4(ndc, 0.0, 1.0);
+    out.puffUV = quad[vid];
+    out.seed = r1 * 13.7 + r3 * 7.1;
+    out.opacity = clamp(lifeFade * (0.48 + 0.32 * r2) * fogInt, 0.0, 0.88);
+    return out;
+}
+
+fragment float4 smokePlumeFragmentShader(
+    SmokeVertexOut in [[stage_in]],
+    constant MotionFrameUniforms &uniforms [[buffer(0)]]
+) {
+    float2 p = in.puffUV;
+    float r = length(p);
+    if (r > 1.0) discard_fragment();
+
+    // Biến dạng viền cuộn tròn bằng FBM để tạo hình đám khói cuồn cuộn thực tế
+    float2 nUV = p * 2.2 + float2(in.seed, uniforms.vfxTime * 0.28);
+    float n1 = fbmNoise(nUV);
+    float n2 = fbmNoise(nUV * 2.1 - float2(uniforms.vfxTime * 0.22, -in.seed));
+    float smokeDensity = n1 * 0.65 + n2 * 0.35;
+
+    // Mặt nạ hình khối khói xốp cuộn, cắt sạch ở rìa để không tạo vệt mờ phẳng
+    float edgeMask = 1.0 - smoothstep(0.25, 0.96, r + (0.45 - smokeDensity) * 0.42);
+    float alpha = clamp(edgeMask * smoothstep(0.18, 0.78, smokeDensity) * in.opacity, 0.0, 0.92);
+    if (alpha < 0.005) discard_fragment();
+
+    // Đổ bóng 3D bên trong cuộn khói (trên sáng rực, dưới xám xanh có chiều sâu)
+    float lightShade = smoothstep(0.20, 0.82, smokeDensity - p.y * 0.22);
+    float3 shadowCol = float3(0.68, 0.74, 0.84);
+    float3 brightCol = float3(0.97, 0.98, 1.0);
+    float3 col = mix(shadowCol, brightCol, lightShade);
+    return float4(col, alpha);
+}
 """
 
 // MARK: - CoreMotion + Physics + Metal Renderer Engine
@@ -1089,6 +1170,7 @@ final class PhotoMotionEngine: ObservableObject {
     private var pipelineState: MTLRenderPipelineState?
     private var hairPipelineState: MTLRenderPipelineState?
     private var leafPipelineState: MTLRenderPipelineState?
+    private var smokePipelineState: MTLRenderPipelineState?
     private var sourceTexture: MTLTexture?
     private var polarBuffer: MTLBuffer?
     private var strandBuffer: MTLBuffer?
@@ -1167,6 +1249,22 @@ final class PhotoMotionEngine: ObservableObject {
             lDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
             lDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
             leafPipelineState = try? device.makeRenderPipelineState(descriptor: lDesc)
+        }
+
+        if let svFunc = library.makeFunction(name: "smokePlumeVertexShader"),
+           let sfFunc = library.makeFunction(name: "smokePlumeFragmentShader") {
+            let sDesc = MTLRenderPipelineDescriptor()
+            sDesc.vertexFunction = svFunc
+            sDesc.fragmentFunction = sfFunc
+            sDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            sDesc.colorAttachments[0].isBlendingEnabled = true
+            sDesc.colorAttachments[0].rgbBlendOperation = .add
+            sDesc.colorAttachments[0].alphaBlendOperation = .add
+            sDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+            sDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            sDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            sDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            smokePipelineState = try? device.makeRenderPipelineState(descriptor: sDesc)
         }
 
         polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 16 * 360, options: .storageModeShared)
@@ -1834,6 +1932,19 @@ final class PhotoMotionEngine: ObservableObject {
                 vertexStart: 0,
                 vertexCount: 4,
                 instanceCount: leafCount
+            )
+        }
+
+        // Pass 4: VFX Cuộn khói 3D thổi bay cuồn cuộn (40 luồng khói sân khấu)
+        if settings.vfxFog, let smokePipelineState {
+            encoder.setRenderPipelineState(smokePipelineState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
+            encoder.drawPrimitives(
+                type: .triangleStrip,
+                vertexStart: 0,
+                vertexCount: 4,
+                instanceCount: 40
             )
         }
     }
