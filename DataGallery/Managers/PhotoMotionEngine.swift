@@ -2106,7 +2106,7 @@ final class PhotoMotionEngine: ObservableObject {
         while audioFile.framePosition < audioFile.length {
             buffer.frameLength = 0
             do {
-                try audioFile.read(into: buffer, frameCount: AVAudioFrameCount(framesPerBin))
+                try audioFile.read(into: buffer)
             } catch {
                 break
             }
