@@ -1138,324 +1138,344 @@ struct PhotoMotionView: View {
     }
 
     private var faceTab: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 9) {
+                faceHeaderSection
+                faceBlinkSmileBreathSection
+                faceHeadAndLipSection
+                faceHairSection
+            }
+        }
+        .frame(maxHeight: 205)
+    }
+
+    @ViewBuilder
+    private var faceHeaderSection: some View {
         let allFaceAndHairOn = engine.settings.enableBlink
             && engine.settings.enableSmile
             && engine.settings.enableBreathing
             && engine.settings.enableWind
-        return ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 9) {
-                HStack(spacing: 8) {
-                    Button {
-                        let target = !allFaceAndHairOn
-                        if target {
-                            engine.ensureEditableFaceFeature()
-                        }
-                        engine.settings.enableBlink = target
-                        engine.settings.enableSmile = target
-                        engine.settings.enableBreathing = target
-                        engine.settings.enableWind = target
-                    } label: {
-                        Label(allFaceAndHairOn ? "Tắt tất cả" : "Bật tất cả", systemImage: allFaceAndHairOn ? "sparkles.slash" : "sparkles")
-                            .font(.caption.weight(.bold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(allFaceAndHairOn ? Color.gray.opacity(0.45) : Color.cyan)
-                            .foregroundColor(allFaceAndHairOn ? .white : .black)
-                            .clipShape(Capsule())
-                    }
-                    Spacer()
-                    Text("Mắt + Cười + Thở + Tóc VFX")
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.65))
+        HStack(spacing: 8) {
+            Button {
+                let target = !allFaceAndHairOn
+                if target {
+                    engine.ensureEditableFaceFeature()
                 }
+                engine.settings.enableBlink = target
+                engine.settings.enableSmile = target
+                engine.settings.enableBreathing = target
+                engine.settings.enableWind = target
+            } label: {
+                Label(allFaceAndHairOn ? "Tắt tất cả" : "Bật tất cả", systemImage: allFaceAndHairOn ? "sparkles.slash" : "sparkles")
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(allFaceAndHairOn ? Color.gray.opacity(0.45) : Color.cyan)
+                    .foregroundColor(allFaceAndHairOn ? .white : .black)
+                    .clipShape(Capsule())
+            }
+            Spacer()
+            Text("Mắt + Cười + Thở + Tóc VFX")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.65))
+        }
 
-                HStack(spacing: 8) {
-                    Text(engine.isDetectingFaces
-                         ? "Đang nhận diện..."
-                         : (engine.faces.isEmpty ? "Chưa thấy mặt" : "Đã nhận diện \(engine.faces.count) mặt"))
-                        .font(.caption)
-                        .foregroundColor(engine.faces.isEmpty ? .orange : .green)
+        HStack(spacing: 8) {
+            Text(engine.isDetectingFaces
+                 ? "Đang nhận diện..."
+                 : (engine.faces.isEmpty ? "Chưa thấy mặt" : "Đã nhận diện \(engine.faces.count) mặt"))
+                .font(.caption)
+                .foregroundColor(engine.faces.isEmpty ? .orange : .green)
 
-                    Spacer()
+            Spacer()
 
-                    Button {
-                        engine.ensureEditableFaceFeature()
-                        if let f = engine.faces.first {
-                            eyeZoomAnchor = CGPoint(
-                                x: (f.leftEyeCenter.x + f.rightEyeCenter.x) * 0.5,
-                                y: (f.leftEyeCenter.y + f.rightEyeCenter.y) * 0.5 + 0.04
-                            )
-                        }
-                        isCalibratingEyes.toggle()
-                    } label: {
-                        Label(isCalibratingEyes ? "Thu nhỏ lại" : "Chỉnh vị trí 2 mắt", systemImage: "viewfinder")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(isCalibratingEyes ? Color.cyan : Color.white.opacity(0.16))
-                            .foregroundColor(isCalibratingEyes ? .black : .cyan)
-                            .clipShape(Capsule())
-                    }
-
-                    Button("Quét lại") {
-                        engine.detectFaces()
-                    }
+            Button {
+                engine.ensureEditableFaceFeature()
+                if let f = engine.faces.first {
+                    eyeZoomAnchor = CGPoint(
+                        x: (f.leftEyeCenter.x + f.rightEyeCenter.x) * 0.5,
+                        y: (f.leftEyeCenter.y + f.rightEyeCenter.y) * 0.5 + 0.04
+                    )
+                }
+                isCalibratingEyes.toggle()
+            } label: {
+                Label(isCalibratingEyes ? "Thu nhỏ lại" : "Chỉnh vị trí 2 mắt", systemImage: "viewfinder")
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(.white.opacity(0.85))
-                }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(isCalibratingEyes ? Color.cyan : Color.white.opacity(0.16))
+                    .foregroundColor(isCalibratingEyes ? .black : .cyan)
+                    .clipShape(Capsule())
+            }
 
-                Toggle("Chớp mắt tự nhiên", isOn: $engine.settings.enableBlink)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
+            Button("Quét lại") {
+                engine.detectFaces()
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundColor(.white.opacity(0.85))
+        }
+    }
 
-                if engine.settings.enableBlink {
-                    sliderRow(
-                        title: "Độ rộng chớp",
-                        value: $engine.settings.blinkStrength,
-                        range: 0.4...1.6,
-                        label: engine.settings.blinkStrength < 0.8 ? "Nhẹ" : (engine.settings.blinkStrength > 1.25 ? "Rộng" : "Vừa")
-                    )
-                    sliderRow(
-                        title: "Chu kỳ chớp",
-                        value: $engine.settings.blinkInterval,
-                        range: 1.5...6.0,
-                        label: String(format: "%.1fs", engine.settings.blinkInterval)
-                    )
-                }
+    @ViewBuilder
+    private var faceBlinkSmileBreathSection: some View {
+        Toggle("Chớp mắt tự nhiên", isOn: $engine.settings.enableBlink)
+            .font(.subheadline)
+            .foregroundColor(.white)
 
-                Toggle("Mỉm cười nhẹ (tự lặp)", isOn: $engine.settings.enableSmile)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
+        if engine.settings.enableBlink {
+            sliderRow(
+                title: "Độ rộng chớp",
+                value: $engine.settings.blinkStrength,
+                range: 0.4...1.6,
+                label: engine.settings.blinkStrength < 0.8 ? "Nhẹ" : (engine.settings.blinkStrength > 1.25 ? "Rộng" : "Vừa")
+            )
+            sliderRow(
+                title: "Chu kỳ chớp",
+                value: $engine.settings.blinkInterval,
+                range: 1.5...6.0,
+                label: String(format: "%.1fs", engine.settings.blinkInterval)
+            )
+        }
 
-                if engine.settings.enableSmile {
-                    sliderRow(
-                        title: "Mức độ cười",
-                        value: $engine.settings.smileIntensity,
-                        range: 0.15...1.0,
-                        label: "\(Int(engine.settings.smileIntensity * 100))%"
-                    )
-                    sliderRow(
-                        title: "Chu kỳ cười",
-                        value: $engine.settings.smileInterval,
-                        range: 2.5...8.0,
-                        label: String(format: "%.1fs", engine.settings.smileInterval)
-                    )
-                }
+        Toggle("Mỉm cười nhẹ (tự lặp)", isOn: $engine.settings.enableSmile)
+            .font(.subheadline)
+            .foregroundColor(.white)
 
-                Divider().background(Color.white.opacity(0.2))
+        if engine.settings.enableSmile {
+            sliderRow(
+                title: "Mức độ cười",
+                value: $engine.settings.smileIntensity,
+                range: 0.15...1.0,
+                label: "\(Int(engine.settings.smileIntensity * 100))%"
+            )
+            sliderRow(
+                title: "Chu kỳ cười",
+                value: $engine.settings.smileInterval,
+                range: 2.5...8.0,
+                label: String(format: "%.1fs", engine.settings.smileInterval)
+            )
+        }
 
-                Toggle("Nhịp thở nhẹ (Cổ → Ngực)", isOn: $engine.settings.enableBreathing)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
+        Divider().background(Color.white.opacity(0.2))
 
-                if engine.settings.enableBreathing {
-                    HStack {
-                        Text("Kéo khung xanh ngọc trên ảnh để chỉnh vị trí Cổ → Ngực")
-                            .font(.caption2)
-                            .foregroundColor(.mint)
-                        Spacer()
-                        if engine.settings.breathingCenter != nil {
-                            Button("Đặt lại") {
-                                engine.settings.breathingCenter = nil
-                            }
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.cyan)
-                        }
+        Toggle("Nhịp thở nhẹ (Cổ → Ngực)", isOn: $engine.settings.enableBreathing)
+            .font(.subheadline)
+            .foregroundColor(.white)
+
+        if engine.settings.enableBreathing {
+            HStack {
+                Text("Kéo khung xanh ngọc trên ảnh để chỉnh vị trí Cổ → Ngực")
+                    .font(.caption2)
+                    .foregroundColor(.mint)
+                Spacer()
+                if engine.settings.breathingCenter != nil {
+                    Button("Đặt lại") {
+                        engine.settings.breathingCenter = nil
                     }
-                    sliderRow(
-                        title: "Độ sâu thở",
-                        value: $engine.settings.breathingIntensity,
-                        range: 0.1...1.5,
-                        label: String(format: "%.1fx", engine.settings.breathingIntensity)
-                    )
-                    sliderRow(
-                        title: "Nhịp thở",
-                        value: $engine.settings.breathingSpeed,
-                        range: 0.5...2.0,
-                        label: String(format: "%.1fx", engine.settings.breathingSpeed)
-                    )
-                }
-
-                Divider().background(Color.white.opacity(0.2))
-
-                Toggle("Xoay đầu nhẹ theo chu kỳ", isOn: $engine.settings.enableHeadTurn)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-
-                if engine.settings.enableHeadTurn {
-                    Picker("Hướng xoay", selection: $engine.settings.headTurnDirection) {
-                        Text("Trái & Phải").tag(0)
-                        Text("Qua Trái").tag(1)
-                        Text("Qua Phải").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    sliderRow(
-                        title: "Góc xoay",
-                        value: $engine.settings.headTurnAngle,
-                        range: 0.15...1.0,
-                        label: "\(Int(engine.settings.headTurnAngle * 100))%"
-                    )
-                    sliderRow(
-                        title: "Tốc độ xoay",
-                        value: $engine.settings.headTurnSpeed,
-                        range: 0.3...2.0,
-                        label: String(format: "%.1fx", engine.settings.headTurnSpeed)
-                    )
-                }
-
-                Divider().background(Color.white.opacity(0.2))
-
-                Toggle("Nhép miệng theo giọng nói (TTS)", isOn: $engine.settings.enableLipSync)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-
-                if engine.settings.enableLipSync {
-                    HStack(spacing: 8) {
-                        Button {
-                            showingVoicePicker = true
-                        } label: {
-                            Label(
-                                engine.settings.voiceFilename ?? "Chọn file giọng nói (TTS)...",
-                                systemImage: "waveform.and.mic"
-                            )
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.cyan.opacity(0.22))
-                            .foregroundColor(.cyan)
-                            .clipShape(Capsule())
-                        }
-                        Spacer()
-                        if engine.settings.voiceFilename != nil {
-                            Button("Bỏ chọn") {
-                                engine.settings.voiceFilename = nil
-                            }
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.red)
-                        }
-                    }
-                    sliderRow(
-                        title: "Độ mở miệng",
-                        value: $engine.settings.lipSyncIntensity,
-                        range: 0.4...1.6,
-                        label: String(format: "%.1fx", engine.settings.lipSyncIntensity)
-                    )
-                }
-
-                Divider().background(Color.white.opacity(0.2))
-
-                Toggle("VFX Tóc con đen bay nhẹ", isOn: $engine.settings.enableWind)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-
-                if engine.settings.enableWind {
-                    Text("Chạm chấm cam để chọn, dùng 4 nút mũi tên bên dưới để nhích từng bước (\(engine.settings.hairClusters.count)/7 cụm).")
-                        .font(.caption2)
-                        .foregroundColor(.orange)
-
-                    HStack(spacing: 8) {
-                        Button {
-                            engine.addHairCluster()
-                        } label: {
-                            Label("Thêm cụm tóc", systemImage: "plus.circle.fill")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Color.orange).foregroundColor(.black).clipShape(Capsule())
-                        }
-                        .disabled(engine.settings.hairClusters.count >= 7)
-
-                        Button(role: .destructive) {
-                            engine.deleteSelectedHairCluster()
-                        } label: {
-                            Label("Xóa cụm tóc", systemImage: "trash")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Color.red.opacity(0.75)).foregroundColor(.white).clipShape(Capsule())
-                        }
-                        .disabled(engine.settings.hairClusters.count <= 1 || engine.selectedHairClusterID == nil)
-                    }
-
-                    // 4 nút D-Pad giống game để dịch chuyển từng bước cụm tóc đang chọn
-                    if let selClusterID = engine.selectedHairClusterID ?? engine.settings.hairClusters.first?.id,
-                       let selCluster = engine.settings.hairClusters.first(where: { $0.id == selClusterID }) {
-                        HStack(spacing: 14) {
-                            VStack(spacing: 4) {
-                                dpadButton(icon: "chevron.up") {
-                                    engine.selectedHairClusterID = selClusterID
-                                    engine.nudgeSelectedHairCluster(dx: 0, dy: -0.012)
-                                }
-                                HStack(spacing: 18) {
-                                    dpadButton(icon: "chevron.left") {
-                                        engine.selectedHairClusterID = selClusterID
-                                        engine.nudgeSelectedHairCluster(dx: -0.012, dy: 0)
-                                    }
-                                    dpadButton(icon: "chevron.right") {
-                                        engine.selectedHairClusterID = selClusterID
-                                        engine.nudgeSelectedHairCluster(dx: 0.012, dy: 0)
-                                    }
-                                }
-                                dpadButton(icon: "chevron.down") {
-                                    engine.selectedHairClusterID = selClusterID
-                                    engine.nudgeSelectedHairCluster(dx: 0, dy: 0.012)
-                                }
-                            }
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                sliderRow(
-                                    title: "Sợi cụm này",
-                                    value: Binding(
-                                        get: {
-                                            Float(engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.strandCount ?? 80)
-                                        },
-                                        set: { newVal in
-                                            guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == selClusterID }) else { return }
-                                            engine.settings.hairClusters[idx].strandCount = Int((newVal / 5).rounded() * 5)
-                                        }
-                                    ),
-                                    range: 10...200,
-                                    label: "\(selCluster.strandCount) sợi"
-                                )
-                                Toggle("Gom gọn phần trên đầu", isOn: Binding(
-                                    get: {
-                                        engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.gatherRoot ?? false
-                                    },
-                                    set: { newVal in
-                                        guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == selClusterID }) else { return }
-                                        engine.settings.hairClusters[idx].gatherRoot = newVal
-                                    }
-                                ))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(.white)
-                            }
-                        }
-                        .padding(8)
-                        .background(Color.white.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-
-                    Picker("Hướng gió", selection: $engine.settings.windDirection) {
-                        ForEach(WindDirection.allCases) { d in
-                            Text(d.rawValue).tag(d)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    sliderRow(
-                        title: "Độ mạnh gió",
-                        value: $engine.settings.windIntensity,
-                        range: 0.1...3.0,
-                        label: String(format: "%.1fx", engine.settings.windIntensity)
-                    )
-                    sliderRow(
-                        title: "Tốc độ gió",
-                        value: $engine.settings.windSpeed,
-                        range: 0.3...2.5,
-                        label: String(format: "%.1fx", engine.settings.windSpeed)
-                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.cyan)
                 }
             }
+            sliderRow(
+                title: "Độ sâu thở",
+                value: $engine.settings.breathingIntensity,
+                range: 0.1...1.5,
+                label: String(format: "%.1fx", engine.settings.breathingIntensity)
+            )
+            sliderRow(
+                title: "Nhịp thở",
+                value: $engine.settings.breathingSpeed,
+                range: 0.5...2.0,
+                label: String(format: "%.1fx", engine.settings.breathingSpeed)
+            )
         }
-        .frame(maxHeight: 205)
+    }
+
+    @ViewBuilder
+    private var faceHeadAndLipSection: some View {
+        Divider().background(Color.white.opacity(0.2))
+
+        Toggle("Xoay đầu nhẹ theo chu kỳ", isOn: $engine.settings.enableHeadTurn)
+            .font(.subheadline)
+            .foregroundColor(.white)
+
+        if engine.settings.enableHeadTurn {
+            Picker("Hướng xoay", selection: $engine.settings.headTurnDirection) {
+                Text("Trái & Phải").tag(0)
+                Text("Qua Trái").tag(1)
+                Text("Qua Phải").tag(2)
+            }
+            .pickerStyle(.segmented)
+            sliderRow(
+                title: "Góc xoay",
+                value: $engine.settings.headTurnAngle,
+                range: 0.15...1.0,
+                label: "\(Int(engine.settings.headTurnAngle * 100))%"
+            )
+            sliderRow(
+                title: "Tốc độ xoay",
+                value: $engine.settings.headTurnSpeed,
+                range: 0.3...2.0,
+                label: String(format: "%.1fx", engine.settings.headTurnSpeed)
+            )
+        }
+
+        Divider().background(Color.white.opacity(0.2))
+
+        Toggle("Nhép miệng theo giọng nói (TTS)", isOn: $engine.settings.enableLipSync)
+            .font(.subheadline)
+            .foregroundColor(.white)
+
+        if engine.settings.enableLipSync {
+            HStack(spacing: 8) {
+                Button {
+                    showingVoicePicker = true
+                } label: {
+                    Label(
+                        engine.settings.voiceFilename ?? "Chọn file giọng nói (TTS)...",
+                        systemImage: "waveform.and.mic"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.cyan.opacity(0.22))
+                    .foregroundColor(.cyan)
+                    .clipShape(Capsule())
+                }
+                Spacer()
+                if engine.settings.voiceFilename != nil {
+                    Button("Bỏ chọn") {
+                        engine.settings.voiceFilename = nil
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.red)
+                }
+            }
+            sliderRow(
+                title: "Độ mở miệng",
+                value: $engine.settings.lipSyncIntensity,
+                range: 0.4...1.6,
+                label: String(format: "%.1fx", engine.settings.lipSyncIntensity)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var faceHairSection: some View {
+        Divider().background(Color.white.opacity(0.2))
+
+        Toggle("VFX Tóc con đen bay nhẹ", isOn: $engine.settings.enableWind)
+            .font(.subheadline)
+            .foregroundColor(.white)
+
+        if engine.settings.enableWind {
+            Text("Chạm chấm cam để chọn, dùng 4 nút mũi tên bên dưới để nhích từng bước (\(engine.settings.hairClusters.count)/7 cụm).")
+                .font(.caption2)
+                .foregroundColor(.orange)
+
+            HStack(spacing: 8) {
+                Button {
+                    engine.addHairCluster()
+                } label: {
+                    Label("Thêm cụm tóc", systemImage: "plus.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Color.orange).foregroundColor(.black).clipShape(Capsule())
+                }
+                .disabled(engine.settings.hairClusters.count >= 7)
+
+                Button(role: .destructive) {
+                    engine.deleteSelectedHairCluster()
+                } label: {
+                    Label("Xóa cụm tóc", systemImage: "trash")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Color.red.opacity(0.75)).foregroundColor(.white).clipShape(Capsule())
+                }
+                .disabled(engine.settings.hairClusters.count <= 1 || engine.selectedHairClusterID == nil)
+            }
+
+            if let selClusterID = engine.selectedHairClusterID ?? engine.settings.hairClusters.first?.id,
+               let selCluster = engine.settings.hairClusters.first(where: { $0.id == selClusterID }) {
+                hairClusterEditorBox(selClusterID: selClusterID, selCluster: selCluster)
+            }
+
+            Picker("Hướng gió", selection: $engine.settings.windDirection) {
+                ForEach(WindDirection.allCases) { d in
+                    Text(d.rawValue).tag(d)
+                }
+            }
+            .pickerStyle(.segmented)
+            sliderRow(
+                title: "Độ mạnh gió",
+                value: $engine.settings.windIntensity,
+                range: 0.1...3.0,
+                label: String(format: "%.1fx", engine.settings.windIntensity)
+            )
+            sliderRow(
+                title: "Tốc độ gió",
+                value: $engine.settings.windSpeed,
+                range: 0.3...2.5,
+                label: String(format: "%.1fx", engine.settings.windSpeed)
+            )
+        }
+    }
+
+    private func hairClusterEditorBox(selClusterID: UUID, selCluster: HairCluster) -> some View {
+        HStack(spacing: 14) {
+            VStack(spacing: 4) {
+                dpadButton(icon: "chevron.up") {
+                    engine.selectedHairClusterID = selClusterID
+                    engine.nudgeSelectedHairCluster(dx: 0, dy: -0.012)
+                }
+                HStack(spacing: 18) {
+                    dpadButton(icon: "chevron.left") {
+                        engine.selectedHairClusterID = selClusterID
+                        engine.nudgeSelectedHairCluster(dx: -0.012, dy: 0)
+                    }
+                    dpadButton(icon: "chevron.right") {
+                        engine.selectedHairClusterID = selClusterID
+                        engine.nudgeSelectedHairCluster(dx: 0.012, dy: 0)
+                    }
+                }
+                dpadButton(icon: "chevron.down") {
+                    engine.selectedHairClusterID = selClusterID
+                    engine.nudgeSelectedHairCluster(dx: 0, dy: 0.012)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                sliderRow(
+                    title: "Sợi cụm này",
+                    value: Binding(
+                        get: {
+                            Float(engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.strandCount ?? 80)
+                        },
+                        set: { newVal in
+                            guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == selClusterID }) else { return }
+                            engine.settings.hairClusters[idx].strandCount = Int((newVal / 5).rounded() * 5)
+                        }
+                    ),
+                    range: 10...200,
+                    label: "\(selCluster.strandCount) sợi"
+                )
+                Toggle("Gom gọn phần trên đầu", isOn: Binding(
+                    get: {
+                        engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.gatherRoot ?? false
+                    },
+                    set: { newVal in
+                        guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == selClusterID }) else { return }
+                        engine.settings.hairClusters[idx].gatherRoot = newVal
+                    }
+                ))
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.white)
+            }
+        }
+        .padding(8)
+        .background(Color.white.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
     private func dpadButton(icon: String, action: @escaping () -> Void) -> some View {
