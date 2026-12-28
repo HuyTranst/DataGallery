@@ -1055,7 +1055,7 @@ struct PhotoMotionView: View {
                     .foregroundColor(.white)
 
                 if engine.settings.enableWind {
-                    Text("Kéo chấm cam để di chuyển, chấm vàng để xoay (\(engine.settings.hairClusters.count)/7 cụm).")
+                    Text("Chạm chấm cam để chọn, dùng 4 nút mũi tên bên dưới để nhích từng bước (\(engine.settings.hairClusters.count)/7 cụm).")
                         .font(.caption2)
                         .foregroundColor(.orange)
 
@@ -1081,22 +1081,59 @@ struct PhotoMotionView: View {
                         .disabled(engine.settings.hairClusters.count <= 1 || engine.selectedHairClusterID == nil)
                     }
 
+                    // 4 nút D-Pad giống game để dịch chuyển từng bước cụm tóc đang chọn
+                    if let selClusterID = engine.selectedHairClusterID ?? engine.settings.hairClusters.first?.id,
+                       let selCluster = engine.settings.hairClusters.first(where: { $0.id == selClusterID }) {
+                        HStack(spacing: 14) {
+                            VStack(spacing: 4) {
+                                dpadButton(icon: "chevron.up") {
+                                    engine.selectedHairClusterID = selClusterID
+                                    engine.nudgeSelectedHairCluster(dx: 0, dy: -0.012)
+                                }
+                                HStack(spacing: 18) {
+                                    dpadButton(icon: "chevron.left") {
+                                        engine.selectedHairClusterID = selClusterID
+                                        engine.nudgeSelectedHairCluster(dx: -0.012, dy: 0)
+                                    }
+                                    dpadButton(icon: "chevron.right") {
+                                        engine.selectedHairClusterID = selClusterID
+                                        engine.nudgeSelectedHairCluster(dx: 0.012, dy: 0)
+                                    }
+                                }
+                                dpadButton(icon: "chevron.down") {
+                                    engine.selectedHairClusterID = selClusterID
+                                    engine.nudgeSelectedHairCluster(dx: 0, dy: 0.012)
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                sliderRow(
+                                    title: "Sợi cụm này",
+                                    value: Binding(
+                                        get: {
+                                            Float(engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.strandCount ?? 60)
+                                        },
+                                        set: { newVal in
+                                            guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == selClusterID }) else { return }
+                                            engine.settings.hairClusters[idx].strandCount = Int((newVal / 5).rounded() * 5)
+                                        }
+                                    ),
+                                    range: 10...100,
+                                    label: "\(selCluster.strandCount) sợi"
+                                )
+                            }
+                        }
+                        .padding(8)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
                     Picker("Hướng gió", selection: $engine.settings.windDirection) {
                         ForEach(WindDirection.allCases) { d in
                             Text(d.rawValue).tag(d)
                         }
                     }
                     .pickerStyle(.segmented)
-
-                    sliderRow(
-                        title: "Số sợi / cụm",
-                        value: Binding(
-                            get: { Float(engine.settings.windStrandCount) },
-                            set: { engine.settings.windStrandCount = Int(($0 / 10).rounded() * 10) }
-                        ),
-                        range: 20...200,
-                        label: "\(engine.settings.windStrandCount / 2) sợi"
-                    )
                     sliderRow(
                         title: "Độ mạnh gió",
                         value: $engine.settings.windIntensity,
@@ -1113,6 +1150,17 @@ struct PhotoMotionView: View {
             }
         }
         .frame(maxHeight: 205)
+    }
+
+    private func dpadButton(icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.caption.weight(.bold))
+                .foregroundColor(.white)
+                .frame(width: 28, height: 26)
+                .background(Color.orange.opacity(0.85))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
     }
 
     private var vfxTab: some View {

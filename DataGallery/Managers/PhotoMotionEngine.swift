@@ -1409,10 +1409,20 @@ final class PhotoMotionEngine: ObservableObject {
         let cluster = HairCluster(
             anchor: CGPoint(x: min(0.85, 0.38 + offset), y: min(0.75, 0.25 + offset)),
             rotation: 0,
-            strandCount: 80
+            strandCount: 40
         )
         settings.hairClusters.append(cluster)
         selectedHairClusterID = cluster.id
+    }
+
+    func nudgeSelectedHairCluster(dx: CGFloat, dy: CGFloat) {
+        guard let id = selectedHairClusterID,
+              let idx = settings.hairClusters.firstIndex(where: { $0.id == id }) else { return }
+        let cur = settings.hairClusters[idx].anchor
+        settings.hairClusters[idx].anchor = CGPoint(
+            x: min(0.96, max(0.04, cur.x + dx)),
+            y: min(0.96, max(0.04, cur.y + dy))
+        )
     }
 
     func deleteSelectedHairCluster() {
@@ -1422,7 +1432,7 @@ final class PhotoMotionEngine: ObservableObject {
         selectedHairClusterID = settings.hairClusters.first?.id
     }
 
-    /// Tạo tối đa 100 sợi tóc con màu đen cho MỖI cụm tóc (tối đa 7 cụm = 700 sợi), phần dưới tách rời tự nhiên
+    /// Tạo sợi tóc con màu đen theo từng cụm (mỗi cụm có số sợi riêng, tối đa 100 sợi/cụm, tổng tối đa 700 sợi)
     func rebuildHairStrands() {
         var strands: [HairStrandGPU] = []
         let faceH = Float(faces.first?.faceBox.height ?? 0.30)
@@ -1433,11 +1443,9 @@ final class PhotoMotionEngine: ObservableObject {
             return
         }
 
-        // Chia đều tổng số sợi hoặc tối đa 100 sợi/cụm (tối đa 700 sợi tổng)
-        let perCluster = min(100, max(10, settings.windStrandCount / max(1, min(2, clusters.count))))
-
-        for sIdx in 0..<perCluster {
-            for (cIdx, cluster) in clusters.enumerated() {
+        for (cIdx, cluster) in clusters.enumerated() {
+            let count = min(100, max(5, cluster.strandCount))
+            for sIdx in 0..<count {
                 let seed = sIdx * 11 + cIdx * 97 + 17
                 let r1 = pseudoRand(seed * 3 + 1)
                 let r2 = pseudoRand(seed * 3 + 2)
