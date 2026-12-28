@@ -238,11 +238,13 @@ struct MotionSettings: Codable {
         HairCluster(anchor: CGPoint(x: 0.68, y: 0.28), rotation: 0, strandCount: 80)
     ]
 
-    // 6 Kỹ xảo VFX phần cứng Metal (cường độ chỉnh riêng cho từng kỹ xảo)
+    // 6 Kỹ xảo VFX phần cứng Metal (cường độ & thông số riêng cho từng kỹ xảo)
     var vfxFog: Bool = false
     var vfxFogIntensity: Float = 0.95
+    var vfxFogHeight: Float = 0.30   // 0.20 (20% dưới) ... 1.0 (Full màn hình)
     var vfxLeaves: Bool = false
     var vfxLeavesIntensity: Float = 0.90
+    var vfxLeavesCount: Int = 64     // 10 ... 160 lá
     var vfxSunClouds: Bool = false
     var vfxSunCloudsIntensity: Float = 0.85
     var vfxFlash: Bool = false
@@ -262,8 +264,8 @@ struct MotionSettings: Codable {
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
         case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation
         case hairClusters
-        case vfxFog, vfxFogIntensity
-        case vfxLeaves, vfxLeavesIntensity
+        case vfxFog, vfxFogIntensity, vfxFogHeight
+        case vfxLeaves, vfxLeavesIntensity, vfxLeavesCount
         case vfxSunClouds, vfxSunCloudsIntensity
         case vfxFlash, vfxFlashIntensity
         case vfxSnow, vfxSnowIntensity
@@ -313,8 +315,10 @@ struct MotionSettings: Codable {
         let legacyInt = try c.decodeIfPresent(Float.self, forKey: .vfxIntensity) ?? 0.85
         vfxFog = try c.decodeIfPresent(Bool.self, forKey: .vfxFog) ?? false
         vfxFogIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFogIntensity) ?? 0.95
+        vfxFogHeight = try c.decodeIfPresent(Float.self, forKey: .vfxFogHeight) ?? 0.30
         vfxLeaves = try c.decodeIfPresent(Bool.self, forKey: .vfxLeaves) ?? false
         vfxLeavesIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxLeavesIntensity) ?? legacyInt
+        vfxLeavesCount = try c.decodeIfPresent(Int.self, forKey: .vfxLeavesCount) ?? 64
         vfxSunClouds = try c.decodeIfPresent(Bool.self, forKey: .vfxSunClouds) ?? false
         vfxSunCloudsIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSunCloudsIntensity) ?? legacyInt
         vfxFlash = try c.decodeIfPresent(Bool.self, forKey: .vfxFlash) ?? false
@@ -351,8 +355,10 @@ struct MotionSettings: Codable {
         try c.encode(hairClusters, forKey: .hairClusters)
         try c.encode(vfxFog, forKey: .vfxFog)
         try c.encode(vfxFogIntensity, forKey: .vfxFogIntensity)
+        try c.encode(vfxFogHeight, forKey: .vfxFogHeight)
         try c.encode(vfxLeaves, forKey: .vfxLeaves)
         try c.encode(vfxLeavesIntensity, forKey: .vfxLeavesIntensity)
+        try c.encode(vfxLeavesCount, forKey: .vfxLeavesCount)
         try c.encode(vfxSunClouds, forKey: .vfxSunClouds)
         try c.encode(vfxSunCloudsIntensity, forKey: .vfxSunCloudsIntensity)
         try c.encode(vfxFlash, forKey: .vfxFlash)
@@ -480,8 +486,8 @@ struct MotionFrameUniforms {
     var windDir: Float
     var vfxTime: Float
     var hairColor: SIMD4<Float>
-    var vfxFlags: SIMD4<Float>  // x: fogInt, y: sunInt, z: flashInt, w: snowInt (0 = tắt)
-    var vfxExtra: SIMD4<Float>  // x: rainInt, y: leavesInt, z: 0, w: 0
+    var vfxFlags: SIMD4<Float>  // x: fogInt, y: sunInt, z: flashInt, w: snowInt
+    var vfxExtra: SIMD4<Float>  // x: rainInt, y: leavesInt, z: fogHeight (0.2..1.0), w: 0
 }
 
 // MARK: - Metal Shader Source (Pass 1: Warp + Blink/Smile/Breath, Pass 2: Instanced 200 Hair Strands)
@@ -768,41 +774,38 @@ fragment float4 motionFragmentShader(
         rgb = clamp(rgb * cloudShade + sunGlow, 0.0, 1.0);
     }
 
-    // 5. VFX: Practical Atmospheric Smoke (Khói sương mù điện ảnh: cuộn mây dày + sợi khói lụa + Screen blend)
+    // 5. VFX: Khói sương mù sân khấu pà mịn lan tỏa (chỉnh được 20-30% bên dưới hoặc Full màn hình, không gợn sọc)
     if (uniforms.vfxFlags.x > 0.001) {
         float fogInt = uniforms.vfxFlags.x;
+        float fogH = clamp(uniforms.vfxExtra.z, 0.18, 1.0);
         float2 stUV = float2(uv.x * aspect, uv.y);
 
-        // Lớp 1: Domain-warp xoáy cuộn 2 tầng (tạo chuyển động khí động học giống khói thật)
-        float2 q = float2(
-            fbmNoise(stUV * 1.45 + float2(vt * 0.14, -vt * 0.09)),
-            fbmNoise(stUV * 1.45 + float2(-vt * 0.12, vt * 0.11) + float2(5.2, 1.3))
-        );
-        float2 r = float2(
-            fbmNoise(stUV * 2.15 + q * 1.65 + float2(1.7 - vt * 0.18, 9.2 + vt * 0.08)),
-            fbmNoise(stUV * 2.15 + q * 1.65 + float2(8.3 + vt * 0.15, 2.8 - vt * 0.10))
-        );
+        // Chuyển động pà ra từ 2 bên và cuộn nhẹ đều mịn (không dùng ridge noise để tránh gợn)
+        float2 flowA = stUV * 1.15 + float2(-vt * 0.16, -vt * 0.05);
+        float2 flowB = stUV * 1.65 + float2(vt * 0.13, -vt * 0.04) + float2(4.1, 2.7);
+        float2 gentleWarp = float2(fbmNoise(flowA), fbmNoise(flowB)) * 0.55;
 
-        // Đám mây khói dày bồng bềnh trôi chậm
-        float denseClouds = fbmNoise(stUV * 1.85 + r * 1.55 + float2(-vt * 0.16, vt * 0.07));
-        // Sợi khói lụa mảnh (ridged turbulence) uốn lượn trong không gian
-        float ridgeRaw = fbmNoise(stUV * 3.40 - r * 1.80 + float2(vt * 0.22, -vt * 0.12));
-        float silkyWisps = pow(1.0 - abs(ridgeRaw * 2.0 - 1.0), 2.2);
+        float cloudA = fbmNoise(stUV * 1.35 + gentleWarp + float2(-vt * 0.12, vt * 0.03));
+        float cloudB = fbmNoise(stUV * 2.10 - gentleWarp * 0.7 + float2(vt * 0.10, -vt * 0.02));
+        float softMist = smoothstep(0.18, 0.86, cloudA * 0.62 + cloudB * 0.38);
 
-        // Phân bố không gian: dày ở nửa dưới & hai bên, tan mờ tự nhiên lên cao
-        float verticalProfile = smoothstep(0.04, 0.78, uv.y) * 0.75 + 0.25;
-        float cloudCore = smoothstep(0.28, 0.86, denseClouds) * verticalProfile;
-        float wispLayer = silkyWisps * (0.45 + 0.55 * verticalProfile);
+        // Biên khói uốn lượn mềm mại theo chiều cao vfxFogHeight (0.20..0.30 ở dưới, hoặc 1.0 Full)
+        float heightMask = 1.0;
+        if (fogH < 0.96) {
+            float topBoundary = 1.0 - fogH;
+            float waveEdge = (cloudA - 0.5) * 0.18 * fogH;
+            heightMask = smoothstep(topBoundary - 0.14 + waveEdge, min(0.99, topBoundary + 0.16 + waveEdge), uv.y);
+        } else {
+            heightMask = 0.68 + 0.32 * smoothstep(0.05, 0.85, uv.y);
+        }
 
-        float combinedSmoke = clamp((cloudCore * 0.78 + wispLayer * 0.52) * fogInt, 0.0, 1.0);
+        // Lớp nền khói sân khấu mịn dày + ánh sáng tán xạ mềm
+        float baseVeil = clamp(heightMask * (0.45 + 0.55 * softMist) * 0.78 * fogInt, 0.0, 0.88);
+        float3 stageSmokeColor = mix(float3(0.84, 0.88, 0.94), float3(0.97, 0.98, 1.0), softMist);
+        rgb = mix(rgb, stageSmokeColor, baseVeil);
 
-        // Pha màu khói thực tế: lõi khói giữ chiều sâu mờ ảo + tán xạ ánh sáng kiểu Screen
-        float3 smokeTint = mix(float3(0.76, 0.82, 0.90), float3(0.96, 0.98, 1.0), smoothstep(0.25, 0.85, denseClouds + silkyWisps * 0.35));
-        float occlusionAlpha = clamp(cloudCore * 0.42 * fogInt, 0.0, 0.58);
-        rgb = mix(rgb, smokeTint * 0.82, occlusionAlpha);
-
-        float3 screenLight = smokeTint * clamp(combinedSmoke * 0.78, 0.0, 0.88);
-        rgb = 1.0 - (1.0 - rgb) * (1.0 - screenLight);
+        float3 glowScatter = stageSmokeColor * clamp(heightMask * softMist * 0.28 * fogInt, 0.0, 0.42);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - glowScatter);
     }
 
     // 6. VFX: Mưa rơi điện ảnh có chiều sâu (tham khảo clip 3: tia mưa sắc nét + lớp mờ tiền cảnh + sương mưa)
@@ -981,16 +984,19 @@ vertex LeafVertexOut fallingLeafVertexShader(
     float r3 = fract(sin(fi * 45.164 + 7.89) * 19283.4712);
 
     float t = uniforms.vfxTime;
-    float speed = 0.12 + r1 * 0.14;
+    float speed = 0.11 + r1 * 0.14;
     float progress = fract(r2 + t * speed);
     float y = -0.10 + progress * 1.20;
-    // Lượn hình sin mềm mại giống lá thu bay trong nắng
-    float sway = sin(t * (1.6 + r3 * 1.4) + fi * 1.7) * (0.055 + r1 * 0.065)
-               + cos(t * 0.85 + fi * 0.9) * 0.03;
-    float x = fract(r3 + t * 0.028 * (r1 - 0.35)) + sway;
 
-    // Xoay 2D + lật 3D & bắt sáng mặt trời khi mặt lá hướng ra ngoài
-    float spin = t * (1.6 + r2 * 2.4) + fi * 2.1;
+    // Gió thổi ngẫu nhiên đổi chiều & cường độ theo thời gian (lá bay xiên theo cơn gió)
+    float gustDir = sin(t * 0.42 + 0.7) * 0.65 + sin(t * 0.97 + 2.3) * 0.35;
+    float windDrift = (gustDir * 0.38 + (r1 - 0.45) * 0.18) * progress;
+    float sway = sin(t * (1.7 + r3 * 1.4) + fi * 1.7) * (0.045 + r1 * 0.06)
+               + cos(t * 0.9 + fi * 0.9) * 0.025;
+    float x = fract(r3 + windDrift) + sway;
+
+    // Lá nghiêng theo hướng gió + xoay lật 3D bắt nắng
+    float spin = t * (1.6 + r2 * 2.4) + fi * 2.1 + gustDir * 0.65;
     float flipCos = cos(t * (2.1 + r1 * 1.9) + fi);
     float flip3D = 0.32 + 0.68 * abs(flipCos);
     float sunGlint = 0.85 + 0.45 * pow(abs(flipCos), 3.0);
@@ -1780,7 +1786,7 @@ final class PhotoMotionEngine: ObservableObject {
             vfxExtra: SIMD4<Float>(
                 settings.vfxRain ? settings.vfxRainIntensity : 0.0,
                 settings.vfxLeaves ? settings.vfxLeavesIntensity : 0.0,
-                0,
+                settings.vfxFogHeight,
                 0
             )
         )
@@ -1818,15 +1824,16 @@ final class PhotoMotionEngine: ObservableObject {
             )
         }
 
-        // Pass 3: VFX Lá vàng thu rơi bắt sáng (Lá thật 3D flip)
+        // Pass 3: VFX Lá vàng thu rơi theo chiều gió random (Lá thật 3D flip)
         if settings.vfxLeaves, let leafPipelineState {
+            let leafCount = min(160, max(5, settings.vfxLeavesCount))
             encoder.setRenderPipelineState(leafPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
             encoder.drawPrimitives(
                 type: .triangleStrip,
                 vertexStart: 0,
                 vertexCount: 4,
-                instanceCount: 64
+                instanceCount: leafCount
             )
         }
     }

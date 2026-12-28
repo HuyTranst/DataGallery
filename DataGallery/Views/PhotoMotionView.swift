@@ -1177,9 +1177,38 @@ struct PhotoMotionView: View {
 
                 if engine.settings.vfxFog {
                     sliderRow(title: "Độ dày khói", value: $engine.settings.vfxFogIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxFogIntensity))
+                    HStack(spacing: 8) {
+                        Text("Vùng khói")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.85))
+                            .frame(width: 82, alignment: .leading)
+                        Slider(value: $engine.settings.vfxFogHeight, in: 0.20...1.0)
+                            .tint(.cyan)
+                        Button("25% dưới") { engine.settings.vfxFogHeight = 0.25 }
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(engine.settings.vfxFogHeight <= 0.35 ? Color.cyan : Color.white.opacity(0.15))
+                            .foregroundColor(engine.settings.vfxFogHeight <= 0.35 ? .black : .white)
+                            .clipShape(Capsule())
+                        Button("Full") { engine.settings.vfxFogHeight = 1.0 }
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(engine.settings.vfxFogHeight >= 0.95 ? Color.cyan : Color.white.opacity(0.15))
+                            .foregroundColor(engine.settings.vfxFogHeight >= 0.95 ? .black : .white)
+                            .clipShape(Capsule())
+                    }
                 }
                 if engine.settings.vfxLeaves {
-                    sliderRow(title: "Cường độ lá rơi", value: $engine.settings.vfxLeavesIntensity, range: 0.2...1.5, label: String(format: "%.1fx", engine.settings.vfxLeavesIntensity))
+                    sliderRow(title: "Độ sáng lá", value: $engine.settings.vfxLeavesIntensity, range: 0.2...1.5, label: String(format: "%.1fx", engine.settings.vfxLeavesIntensity))
+                    sliderRow(
+                        title: "Số lượng lá",
+                        value: Binding(
+                            get: { Float(engine.settings.vfxLeavesCount) },
+                            set: { engine.settings.vfxLeavesCount = Int(($0 / 5).rounded() * 5) }
+                        ),
+                        range: 10...160,
+                        label: "\(engine.settings.vfxLeavesCount) lá"
+                    )
                 }
                 if engine.settings.vfxSunClouds {
                     sliderRow(title: "Độ sáng nắng", value: $engine.settings.vfxSunCloudsIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxSunCloudsIntensity))
