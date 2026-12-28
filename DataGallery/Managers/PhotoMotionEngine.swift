@@ -165,6 +165,28 @@ struct MotionRegion: Identifiable, Codable {
             return max(0.02, polarRadii[deg])
         }
     }
+
+    /// Kiểm tra chạm chính xác cho cả vòng tròn lẫn đa giác vẽ tay (Ray-Casting)
+    func containsNormalizedPoint(_ pt: CGPoint) -> Bool {
+        if kind == .freehand && freehandPoints.count >= 3 {
+            var inside = false
+            var j = freehandPoints.count - 1
+            for i in 0..<freehandPoints.count {
+                let pi = freehandPoints[i]
+                let pj = freehandPoints[j]
+                if ((pi.y > pt.y) != (pj.y > pt.y)) &&
+                    (pt.x < (pj.x - pi.x) * (pt.y - pi.y) / max(1e-6, pj.y - pi.y) + pi.x) {
+                    inside.toggle()
+                }
+                j = i
+            }
+            if inside { return true }
+        }
+        let dx = Float(pt.x - center.x)
+        let dy = Float(pt.y - center.y)
+        let bound = boundaryRadius(dx: dx, dy: dy)
+        return hypot(dx, dy) <= bound * 1.15
+    }
 }
 
 /// Trạng thái vật lý tức thời (tách khỏi @Published để KHÔNG làm rebuild SwiftUI 60 lần/giây)
@@ -223,10 +245,12 @@ struct MotionSettings: Codable {
     var smileIntensity: Float = 0.45 // 0.1 ... 1.0
     var smileInterval: Float = 4.2   // giây
 
-    // Nhịp thở nhẹ vùng cổ xuống ngực
+    // Nhịp thở nhẹ vùng cổ xuống ngực (có thể di chuyển vùng thở bằng tay)
     var enableBreathing: Bool = false
     var breathingIntensity: Float = 0.65 // 0.1 ... 1.5
     var breathingSpeed: Float = 1.0      // 0.5 ... 2.0
+    var breathingCenter: CGPoint? = nil
+    var breathingSize: CGSize = CGSize(width: 0.34, height: 0.24)
 
     // VFX sợi tóc con màu đen bay nhẹ (nhiều cụm tóc có thể kéo & xoay, tối đa 7 cụm)
     var enableWind: Bool = false
@@ -239,21 +263,21 @@ struct MotionSettings: Codable {
         HairCluster(anchor: CGPoint(x: 0.68, y: 0.28), rotation: 0, strandCount: 80)
     ]
 
-    // 6 Kỹ xảo VFX phần cứng Metal (cường độ & thông số riêng cho từng kỹ xảo)
+    // 6 Kỹ xảo VFX phần cứng Metal (thông số mặc định theo yêu cầu)
     var vfxFog: Bool = false
     var vfxFogIntensity: Float = 0.95
     var vfxFogHeight: Float = 0.30   // 0.20 (20% dưới) ... 1.0 (Full màn hình)
     var vfxLeaves: Bool = false
-    var vfxLeavesIntensity: Float = 0.90
-    var vfxLeavesCount: Int = 64     // 10 ... 160 lá
+    var vfxLeavesIntensity: Float = 0.30
+    var vfxLeavesCount: Int = 15     // mặc định 15 lá
     var vfxSunClouds: Bool = false
-    var vfxSunCloudsIntensity: Float = 0.85
+    var vfxSunCloudsIntensity: Float = 0.30
     var vfxFlash: Bool = false
-    var vfxFlashIntensity: Float = 0.90
+    var vfxFlashIntensity: Float = 0.30
     var vfxSnow: Bool = false
-    var vfxSnowIntensity: Float = 0.85
+    var vfxSnowIntensity: Float = 0.20
     var vfxRain: Bool = false
-    var vfxRainIntensity: Float = 0.85
+    var vfxRainIntensity: Float = 0.20
 
     var exportDuration: Double = 6.0 // giây
 
@@ -261,7 +285,7 @@ struct MotionSettings: Codable {
         case driveMode, autoPattern, intensity, speed, elasticity, softness
         case enableBlink, blinkInterval, blinkStrength
         case enableSmile, smileIntensity, smileInterval
-        case enableBreathing, breathingIntensity, breathingSpeed
+        case enableBreathing, breathingIntensity, breathingSpeed, breathingCenter, breathingSize
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
         case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation
         case hairClusters
@@ -294,6 +318,8 @@ struct MotionSettings: Codable {
         enableBreathing = try c.decodeIfPresent(Bool.self, forKey: .enableBreathing) ?? false
         breathingIntensity = try c.decodeIfPresent(Float.self, forKey: .breathingIntensity) ?? 0.65
         breathingSpeed = try c.decodeIfPresent(Float.self, forKey: .breathingSpeed) ?? 1.0
+        breathingCenter = try c.decodeIfPresent(CGPoint.self, forKey: .breathingCenter)
+        breathingSize = try c.decodeIfPresent(CGSize.self, forKey: .breathingSize) ?? CGSize(width: 0.34, height: 0.24)
         enableWind = try c.decodeIfPresent(Bool.self, forKey: .enableWind) ?? false
         windStrandCount = try c.decodeIfPresent(Int.self, forKey: .windStrandCount) ?? 120
         windIntensity = try c.decodeIfPresent(Float.self, forKey: .windIntensity) ?? 0.65
@@ -313,21 +339,22 @@ struct MotionSettings: Codable {
             ]
         }
 
-        let legacyInt = try c.decodeIfPresent(Float.self, forKey: .vfxIntensity) ?? 0.85
+        let legacyInt = try c.decodeIfPresent(Float.self, forKey: .vfxIntensity) ?? 0.30
         vfxFog = try c.decodeIfPresent(Bool.self, forKey: .vfxFog) ?? false
         vfxFogIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFogIntensity) ?? 0.95
         vfxFogHeight = try c.decodeIfPresent(Float.self, forKey: .vfxFogHeight) ?? 0.30
         vfxLeaves = try c.decodeIfPresent(Bool.self, forKey: .vfxLeaves) ?? false
-        vfxLeavesIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxLeavesIntensity) ?? legacyInt
-        vfxLeavesCount = try c.decodeIfPresent(Int.self, forKey: .vfxLeavesCount) ?? 64
+        vfxLeavesIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxLeavesIntensity) ?? 0.30
+        vfxLeavesCount = try c.decodeIfPresent(Int.self, forKey: .vfxLeavesCount) ?? 15
         vfxSunClouds = try c.decodeIfPresent(Bool.self, forKey: .vfxSunClouds) ?? false
-        vfxSunCloudsIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSunCloudsIntensity) ?? legacyInt
+        vfxSunCloudsIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSunCloudsIntensity) ?? 0.30
         vfxFlash = try c.decodeIfPresent(Bool.self, forKey: .vfxFlash) ?? false
-        vfxFlashIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFlashIntensity) ?? legacyInt
+        vfxFlashIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFlashIntensity) ?? 0.30
         vfxSnow = try c.decodeIfPresent(Bool.self, forKey: .vfxSnow) ?? false
-        vfxSnowIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSnowIntensity) ?? legacyInt
+        vfxSnowIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSnowIntensity) ?? 0.20
         vfxRain = try c.decodeIfPresent(Bool.self, forKey: .vfxRain) ?? false
-        vfxRainIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxRainIntensity) ?? legacyInt
+        vfxRainIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxRainIntensity) ?? 0.20
+        _ = legacyInt
         exportDuration = try c.decodeIfPresent(Double.self, forKey: .exportDuration) ?? 6.0
     }
 
@@ -348,6 +375,8 @@ struct MotionSettings: Codable {
         try c.encode(enableBreathing, forKey: .enableBreathing)
         try c.encode(breathingIntensity, forKey: .breathingIntensity)
         try c.encode(breathingSpeed, forKey: .breathingSpeed)
+        try c.encodeIfPresent(breathingCenter, forKey: .breathingCenter)
+        try c.encode(breathingSize, forKey: .breathingSize)
         try c.encode(enableWind, forKey: .enableWind)
         try c.encode(windStrandCount, forKey: .windStrandCount)
         try c.encode(windIntensity, forKey: .windIntensity)
@@ -1388,6 +1417,32 @@ final class PhotoMotionEngine: ObservableObject {
 
     // MARK: - Region Management
 
+    func resolvedChestCenter() -> CGPoint {
+        if let custom = settings.breathingCenter {
+            return custom
+        }
+        if let f = faces.first {
+            return CGPoint(
+                x: f.faceBox.midX,
+                y: min(0.92, f.faceBox.maxY + f.faceBox.height * 0.70)
+            )
+        }
+        return CGPoint(x: 0.50, y: 0.64)
+    }
+
+    func resolvedChestSize() -> CGSize {
+        if settings.breathingCenter != nil {
+            return settings.breathingSize
+        }
+        if let f = faces.first {
+            return CGSize(
+                width: max(0.18, f.faceBox.width * 1.25),
+                height: max(0.14, f.faceBox.height * 0.85)
+            )
+        }
+        return CGSize(width: 0.36, height: 0.24)
+    }
+
     func addTwoDefaultCircles() {
         let rx: CGFloat = 0.13
         let ry = min(0.42, rx * circleAspectRatio)
@@ -1873,15 +1928,16 @@ final class PhotoMotionEngine: ObservableObject {
         let smile = currentSmileAmount(atTime: time)
         let breath = currentBreathAmount(atTime: time)
 
-        var faceArray: [FaceMotionGPU] = faces.prefix(4).map { f in
-            let chestC = SIMD2<Float>(
-                Float(f.faceBox.midX),
-                Float(min(0.92, f.faceBox.maxY + f.faceBox.height * 0.70))
-            )
-            let chestS = SIMD2<Float>(
-                Float(max(0.18, f.faceBox.width * 1.25)),
-                Float(max(0.14, f.faceBox.height * 0.85))
-            )
+        let customChestC = resolvedChestCenter()
+        let customChestS = resolvedChestSize()
+
+        var faceArray: [FaceMotionGPU] = faces.prefix(4).enumerated().map { idx, f in
+            let chestC = (idx == 0)
+                ? SIMD2<Float>(Float(customChestC.x), Float(customChestC.y))
+                : SIMD2<Float>(Float(f.faceBox.midX), Float(min(0.92, f.faceBox.maxY + f.faceBox.height * 0.70)))
+            let chestS = (idx == 0)
+                ? SIMD2<Float>(Float(customChestS.width), Float(customChestS.height))
+                : SIMD2<Float>(Float(max(0.18, f.faceBox.width * 1.25)), Float(max(0.14, f.faceBox.height * 0.85)))
             return FaceMotionGPU(
                 leftEyeCenter: SIMD2<Float>(Float(f.leftEyeCenter.x), Float(f.leftEyeCenter.y)),
                 leftEyeSize: SIMD2<Float>(Float(f.leftEyeWidth), Float(f.leftEyeHeight)),
@@ -1900,14 +1956,14 @@ final class PhotoMotionEngine: ObservableObject {
             )
         }
 
-        // Nếu không nhận diện được khuôn mặt nhưng người dùng bật nhịp thở -> dùng vùng ngực mặc định ở giữa dưới
+        // Nếu không nhận diện được khuôn mặt nhưng người dùng bật nhịp thở -> dùng vùng ngực đã chọn
         if faceArray.isEmpty && settings.enableBreathing {
             faceArray.append(FaceMotionGPU(
                 leftEyeCenter: .zero, leftEyeSize: .zero,
                 rightEyeCenter: .zero, rightEyeSize: .zero,
                 mouthCenter: .zero, mouthSize: .zero,
-                chestCenter: SIMD2<Float>(0.50, 0.64),
-                chestSize: SIMD2<Float>(0.36, 0.24),
+                chestCenter: SIMD2<Float>(Float(customChestC.x), Float(customChestC.y)),
+                chestSize: SIMD2<Float>(Float(customChestS.width), Float(customChestS.height)),
                 leftEyeAngle: 0, rightEyeAngle: 0, mouthAngle: 0,
                 blinkAmount: 0, smileAmount: 0, breathAmount: breath
             ))

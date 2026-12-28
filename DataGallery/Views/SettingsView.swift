@@ -17,6 +17,7 @@ struct SettingsView: View {
     @AppStorage("selectedReverseMusicFilename") private var selectedReverseMusicFilename: String = ""
     @AppStorage("selectedSlideshowMusicFilename") private var selectedSlideshowMusicFilename: String = ""
     @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("selectedMotionMusicListJSON") private var selectedMotionMusicListJSON: String = "[]"
     @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
     @AppStorage("selectedAIVoiceFilename") private var selectedAIVoiceFilename: String = "__all__"
     @AppStorage("aiVoiceProvider") private var aiVoiceProviderRaw: String = AIVoiceProvider.edgeHoaiMy.rawValue
@@ -79,6 +80,20 @@ struct SettingsView: View {
                         Text("Không phát nhạc").tag("")
                         ForEach(dataManager.musicFiles, id: \.self) { fileURL in
                             Text(fileURL.lastPathComponent).tag(fileURL.lastPathComponent)
+                        }
+                    }
+
+                    NavigationLink {
+                        MotionRandomMusicPickerView(
+                            musicFiles: dataManager.musicFiles,
+                            selectedListJSON: $selectedMotionMusicListJSON
+                        )
+                    } label: {
+                        HStack {
+                            Text("Nhạc Random Motion (tối đa 10)")
+                            Spacer()
+                            Text("\(decodedRandomMusicCount)/10 bài")
+                                .foregroundColor(.secondary)
                         }
                     }
 
@@ -576,6 +591,14 @@ struct SettingsView: View {
         }
     }
 
+    private var decodedRandomMusicCount: Int {
+        guard let data = selectedMotionMusicListJSON.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else {
+            return 0
+        }
+        return arr.count
+    }
+
     private func formatSpeed(_ speed: Double) -> String {
         if speed == floor(speed) {
             return String(format: "%.0fx", speed)
@@ -583,5 +606,78 @@ struct SettingsView: View {
             return String(format: "%.1fx", speed)
         }
         return String(format: "%.2fx", speed)
+    }
+}
+
+/// Màn hình chọn tối đa 10 bản nhạc để phát ngẫu nhiên (Random) trong Motion
+private struct MotionRandomMusicPickerView: View {
+    let musicFiles: [URL]
+    @Binding var selectedListJSON: String
+    @State private var selectedNames: [String] = []
+
+    var body: some View {
+        List {
+            if musicFiles.isEmpty {
+                Text("Chưa có file nhạc nào. Hãy thêm file nhạc trong Cài đặt hoặc dùng nút Extract Music khi xem video.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                Section {
+                    ForEach(musicFiles, id: \.self) { fileURL in
+                        let name = fileURL.lastPathComponent
+                        let isSelected = selectedNames.contains(name)
+                        Button {
+                            toggleTrack(name)
+                        } label: {
+                            HStack {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundColor(isSelected ? .blue : .secondary)
+                                Text(name)
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .disabled(!isSelected && selectedNames.count >= 10)
+                    }
+                } header: {
+                    Text("Đã chọn \(selectedNames.count) / 10 bản nhạc")
+                } footer: {
+                    Text("Khi phát Motion, ứng dụng sẽ tự động chọn ngẫu nhiên trong danh sách này để không bị lặp lại 1 bài.")
+                }
+
+                if !selectedNames.isEmpty {
+                    Section {
+                        Button("Bỏ chọn tất cả", role: .destructive) {
+                            selectedNames.removeAll()
+                            saveList()
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Nhạc Random Motion")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if let data = selectedListJSON.data(using: .utf8),
+               let arr = try? JSONDecoder().decode([String].self, from: data) {
+                selectedNames = Array(arr.prefix(10))
+            }
+        }
+    }
+
+    private func toggleTrack(_ name: String) {
+        if let idx = selectedNames.firstIndex(of: name) {
+            selectedNames.remove(at: idx)
+        } else if selectedNames.count < 10 {
+            selectedNames.append(name)
+        }
+        saveList()
+    }
+
+    private func saveList() {
+        if let data = try? JSONEncoder().encode(selectedNames),
+           let str = String(data: data, encoding: .utf8) {
+            selectedListJSON = str
+        }
     }
 }

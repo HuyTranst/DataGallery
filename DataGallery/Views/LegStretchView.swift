@@ -60,7 +60,7 @@ struct LegStretchView: View {
                                             guard let sTop = dragStartTop, let sBot = dragStartBottom, imgRect.height > 0 else { return }
                                             let dy = value.translation.height / imgRect.height
                                             let span = sBot - sTop
-                                            let newTop = min(max(0.05, sTop + dy), 1.0 - span)
+                                            let newTop = min(max(0.0, sTop + dy), 1.0 - span)
                                             config.topY = newTop
                                             config.bottomY = newTop + span
                                         }
@@ -170,7 +170,7 @@ struct LegStretchView: View {
                         if dragStartTop == nil { dragStartTop = config.topY }
                         guard let start = dragStartTop, imgRect.height > 0 else { return }
                         let dy = value.translation.height / imgRect.height
-                        config.topY = min(max(0.05, start + dy), config.bottomY - minBandHeight)
+                        config.topY = min(max(0.0, start + dy), config.bottomY - minBandHeight)
                     } else {
                         if dragStartBottom == nil { dragStartBottom = config.bottomY }
                         guard let start = dragStartBottom, imgRect.height > 0 else { return }

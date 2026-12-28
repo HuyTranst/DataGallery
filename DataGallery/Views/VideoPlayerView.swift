@@ -508,6 +508,22 @@ struct VideoPlayerView: View {
                         .clipShape(Capsule())
                     }
 
+                    // Tách nhạc (Extract Music) lưu vào kho nhạc
+                    Button {
+                        extractMusicFromVideo()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "music.note.list")
+                            Text("Extract Music")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+
                     // Bật/Tắt vòng lặp thường
                     Button {
                         isLooping.toggle()
@@ -774,6 +790,9 @@ struct VideoPlayerView: View {
 
     private func play() {
         guard let player else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+        try? session.setActive(true)
         isPlaying = true
         if isReversing {
             startReverseTimer()
@@ -843,6 +862,10 @@ struct VideoPlayerView: View {
             audioPlayer?.pause()
             return
         }
+
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+        try? session.setActive(true)
 
         if isReverseLoopEnabled, let musicURL = customMusicURL {
             player.isMuted = true
@@ -991,6 +1014,56 @@ struct VideoPlayerView: View {
             return String(format: "%.1fx", speed)
         }
         return String(format: "%.2fx", speed)
+    }
+
+    /// Tách track âm thanh từ video đang xem và lưu vào thư mục nhạc của app (`music/`)
+    private func extractMusicFromVideo() {
+        let videoURL = url
+        let musicDir = dataManager.musicDirectoryURL
+        let fm = FileManager.default
+
+        Task.detached(priority: .userInitiated) {
+            let asset = AVURLAsset(url: videoURL)
+            let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            guard !audioTracks.isEmpty else {
+                await MainActor.run {
+                    savedPictureBannerText = "Video này không có âm thanh"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        savedPictureBannerText = nil
+                    }
+                }
+                return
+            }
+
+            try? fm.createDirectory(at: musicDir, withIntermediateDirectories: true)
+            let baseName = (videoURL.lastPathComponent as NSString).deletingPathExtension
+            var destURL = musicDir.appendingPathComponent("\(baseName)_music.m4a")
+            var idx = 1
+            while fm.fileExists(atPath: destURL.path) {
+                destURL = musicDir.appendingPathComponent("\(baseName)_music_\(idx).m4a")
+                idx += 1
+            }
+
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+                return
+            }
+            exporter.outputURL = destURL
+            exporter.outputFileType = .m4a
+            await exporter.export()
+
+            let success = (exporter.status == .completed)
+            await MainActor.run {
+                if success {
+                    dataManager.reloadData()
+                    savedPictureBannerText = "✓ Đã tách nhạc: \(destURL.lastPathComponent)"
+                } else {
+                    savedPictureBannerText = "Không thể tách nhạc từ video này"
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                    savedPictureBannerText = nil
+                }
+            }
+        }
     }
 
     /// Trích xuất chính xác frame hiện tại khi video đang dừng và lưu vào cùng album với tên `<tên_video>_extract_00xx.jpg`

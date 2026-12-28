@@ -410,29 +410,20 @@ struct ImageOutpaintView: View {
             return image
         }
 
-        // Ghép ảnh gốc + vùng mở rộng thành ảnh hoàn chỉnh có hòa trộn mềm ở mép nối
+        // Ghép ảnh gốc + vùng mở rộng thành ảnh hoàn chỉnh (dùng UIImage.draw trong UIGraphicsImageRenderer để đúng hệ tọa độ UIKit)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
         format.opaque = true
 
-        return UIGraphicsImageRenderer(size: CGSize(width: w, height: newH), format: format).image { ctx in
-            let cg = ctx.cgContext
+        let extUI = UIImage(cgImage: extCG)
+        let srcUI = UIImage(cgImage: cgSrc)
 
-            // Vẽ vùng mở rộng
+        return UIGraphicsImageRenderer(size: CGSize(width: w, height: newH), format: format).image { _ in
             let extY = expandTop ? 0 : h
-            cg.saveGState()
-            cg.translateBy(x: 0, y: CGFloat(extY + addH))
-            cg.scaleBy(x: 1, y: -1)
-            cg.draw(extCG, in: CGRect(x: 0, y: 0, width: w, height: addH))
-            cg.restoreGState()
+            extUI.draw(in: CGRect(x: 0, y: extY, width: w, height: addH))
 
-            // Vẽ ảnh gốc
             let origY = expandTop ? addH : 0
-            cg.saveGState()
-            cg.translateBy(x: 0, y: CGFloat(origY + h))
-            cg.scaleBy(x: 1, y: -1)
-            cg.draw(cgSrc, in: CGRect(x: 0, y: 0, width: w, height: h))
-            cg.restoreGState()
+            srcUI.draw(in: CGRect(x: 0, y: origY, width: w, height: h))
         }
     }
 

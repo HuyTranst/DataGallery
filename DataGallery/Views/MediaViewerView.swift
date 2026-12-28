@@ -26,6 +26,7 @@ struct MediaViewerView: View {
     @AppStorage("defaultImageFullMode") private var defaultImageFullMode: Bool = false
     @AppStorage("selectedSlideshowMusicFilename") private var selectedSlideshowMusicFilename: String = ""
     @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("selectedMotionMusicListJSON") private var selectedMotionMusicListJSON: String = "[]"
     @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
     @State private var isSlideshowRunning: Bool = false
     @State private var elapsedSinceLastSlide: Double = 0
@@ -433,7 +434,7 @@ struct MediaViewerView: View {
                             .clipShape(Capsule())
                         }
 
-                        if !selectedMotionMusicFilename.isEmpty {
+                        if hasConfiguredMotionMusic {
                             Button {
                                 motionMusicEnabled.toggle()
                             } label: {
@@ -460,6 +461,15 @@ struct MediaViewerView: View {
         }
         .padding(.bottom, 26)
     }
+    private var hasConfiguredMotionMusic: Bool {
+        if !selectedMotionMusicFilename.isEmpty { return true }
+        if let data = selectedMotionMusicListJSON.data(using: .utf8),
+           let arr = try? JSONDecoder().decode([String].self, from: data) {
+            return !arr.isEmpty
+        }
+        return false
+    }
+
     private func advanceToNextVideo(from index: Int) {
         guard items.count > 1 else { return }
         for offset in 1..<items.count {

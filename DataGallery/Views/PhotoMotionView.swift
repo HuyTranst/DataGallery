@@ -3,28 +3,68 @@ import MetalKit
 import Photos
 import AVFoundation
 
-/// Bộ phát nhạc nền lặp lại cho Motion (đọc từ cài đặt `selectedMotionMusicFilename`)
+/// Bộ phát nhạc nền lặp lại / ngẫu nhiên cho Motion (hỗ trợ tối đa 10 bài ngẫu nhiên hoặc 1 bài mặc định)
 @MainActor
 final class MotionMusicLoopPlayer: ObservableObject {
     private var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
+    private var activeSignature: String = ""
     private var activeFilename: String = ""
+    private var currentTracks: [String] = []
+    private var currentEnabled: Bool = false
+    private var currentIsPlaying: Bool = false
 
-    func sync(filename: String, enabled: Bool, isPlaying: Bool) {
-        guard enabled, isPlaying, !filename.isEmpty else {
+    private func resolveTracks(filename: String, randomListJSON: String) -> [String] {
+        var candidates: [String] = []
+        if let data = randomListJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            candidates = decoded.filter {
+                !$0.isEmpty && FileManager.default.fileExists(atPath: DataManager.shared.musicDirectoryURL.appendingPathComponent($0).path)
+            }
+        }
+        if candidates.isEmpty, !filename.isEmpty,
+           FileManager.default.fileExists(atPath: DataManager.shared.musicDirectoryURL.appendingPathComponent(filename).path) {
+            candidates = [filename]
+        }
+        return candidates
+    }
+
+    func sync(filename: String, randomListJSON: String = "[]", enabled: Bool, isPlaying: Bool) {
+        currentEnabled = enabled
+        currentIsPlaying = isPlaying
+        let tracks = resolveTracks(filename: filename, randomListJSON: randomListJSON)
+        currentTracks = tracks
+
+        guard enabled, isPlaying, !tracks.isEmpty else {
             stop()
             return
         }
+
+        let sig = tracks.joined(separator: "|")
+        if let player, activeSignature == sig, !activeFilename.isEmpty, tracks.contains(activeFilename) {
+            player.play()
+            return
+        }
+
+        activeSignature = sig
+        let initialTrack = tracks.randomElement() ?? tracks[0]
+        playTrack(named: initialTrack)
+    }
+
+    private func playTrack(named filename: String) {
         let musicURL = DataManager.shared.musicDirectoryURL.appendingPathComponent(filename)
         guard FileManager.default.fileExists(atPath: musicURL.path) else {
             stop()
             return
         }
-        if let player, activeFilename == filename {
-            player.play()
-            return
+
+        player?.pause()
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
         }
-        stop()
+        endObserver = nil
+        player = nil
+
         activeFilename = filename
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -36,9 +76,20 @@ final class MotionMusicLoopPlayer: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { _ in
-            av.seek(to: .zero) { _ in
-                av.play()
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.currentEnabled, self.currentIsPlaying else { return }
+                let tracks = self.currentTracks
+                guard !tracks.isEmpty else { return }
+                if tracks.count == 1 {
+                    av.seek(to: .zero) { _ in
+                        av.play()
+                    }
+                } else {
+                    let pool = tracks.filter { $0 != self.activeFilename }
+                    let next = (pool.isEmpty ? tracks : pool).randomElement() ?? tracks[0]
+                    self.playTrack(named: next)
+                }
             }
         }
         player = av
@@ -53,6 +104,7 @@ final class MotionMusicLoopPlayer: ObservableObject {
         endObserver = nil
         player = nil
         activeFilename = ""
+        activeSignature = ""
     }
 }
 
@@ -131,6 +183,7 @@ private enum ActiveCanvasDrag {
     case moveFaceLandmark(EyeCalibTarget, startPoint: CGPoint, startLocation: CGPoint)
     case moveHairCluster(UUID, startAnchor: CGPoint, startLocation: CGPoint)
     case rotateHairCluster(UUID, anchorView: CGPoint)
+    case moveBreathingRegion(startCenter: CGPoint, startLocation: CGPoint)
 }
 
 /// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
@@ -143,6 +196,7 @@ struct PhotoMotionView: View {
     var onSavedMotion: (() -> Void)?
 
     @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("selectedMotionMusicListJSON") private var selectedMotionMusicListJSON: String = "[]"
     @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
 
     @StateObject private var engine: PhotoMotionEngine
@@ -266,17 +320,20 @@ struct PhotoMotionView: View {
             if engine.faces.isEmpty {
                 engine.detectFaces()
             }
-            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
+            musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
         }
         .onDisappear {
             engine.stopSensors()
             musicPlayer.stop()
         }
         .onChange(of: motionMusicEnabled) { _ in
-            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
+            musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
+        }
+        .onChange(of: selectedMotionMusicListJSON) { newList in
+            musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: newList, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
         }
         .onChange(of: engine.isPlaying) { playing in
-            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: playing)
+            musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: playing)
         }
         .alert("Thông báo", isPresented: Binding(
             get: { exportAlertMessage != nil },
@@ -511,6 +568,31 @@ struct PhotoMotionView: View {
                 }
             }
 
+            // Hiển thị vùng nhịp thở (Cổ → Ngực) để người dùng kéo di chuyển
+            if engine.settings.enableBreathing {
+                let bCenter = engine.resolvedChestCenter()
+                let bSize = engine.resolvedChestSize()
+                let bx = rect.minX + bCenter.x * rect.width
+                let by = rect.minY + bCenter.y * rect.height
+                let bw = bSize.width * rect.width
+                let bh = bSize.height * rect.height
+                let bRect = CGRect(x: bx - bw * 0.5, y: by - bh * 0.5, width: bw, height: bh)
+                context.fill(Path(ellipseIn: bRect), with: .color(Color.mint.opacity(0.10)))
+                context.stroke(
+                    Path(ellipseIn: bRect),
+                    with: .color(Color.mint.opacity(0.9)),
+                    style: StrokeStyle(lineWidth: 2.0, dash: [6, 4])
+                )
+                let dotRect = CGRect(x: bx - 9, y: by - 9, width: 18, height: 18)
+                context.fill(Path(ellipseIn: dotRect), with: .color(.mint))
+                context.stroke(Path(ellipseIn: dotRect), with: .color(.black), lineWidth: 1.5)
+                context.draw(
+                    Text("Vùng thở").font(.caption2.weight(.bold)).foregroundColor(.mint),
+                    at: CGPoint(x: bx, y: bRect.minY - 10),
+                    anchor: .center
+                )
+            }
+
             // Hiển thị toàn bộ các cụm tóc con (kéo chấm cam để di chuyển, kéo chấm vàng để xoay góc)
             if engine.settings.enableWind {
                 ForEachCompatHairOverlay(
@@ -680,14 +762,33 @@ struct PhotoMotionView: View {
                         }
                     }
 
+                    // 1c. Kiểm tra chạm vào chấm tâm Vùng thở (nếu đang bật)
+                    if engine.settings.enableBreathing {
+                        let bCenter = engine.resolvedChestCenter()
+                        let bPt = CGPoint(x: rect.minX + bCenter.x * rect.width, y: rect.minY + bCenter.y * rect.height)
+                        if hypot(val.startLocation.x - bPt.x, val.startLocation.y - bPt.y) <= 26 {
+                            activeDrag = .moveBreathingRegion(startCenter: bCenter, startLocation: val.startLocation)
+                            return
+                        }
+                    }
+
                     // 2. Kiểm tra chạm vào bất kỳ vòng tròn / vùng vẽ tay nào
                     for region in engine.regions.reversed() {
-                        let dx = Float(startNormPt.x - region.center.x)
-                        let dy = Float(startNormPt.y - region.center.y)
-                        let bound = region.boundaryRadius(dx: dx, dy: dy)
-                        if hypot(dx, dy) <= bound * 1.15 {
+                        if region.containsNormalizedPoint(startNormPt) {
                             engine.selectedRegionID = region.id
                             activeDrag = .moveRegion(region.id, startCenter: region.center, startLocation: val.startLocation)
+                            return
+                        }
+                    }
+
+                    // 2b. Kiểm tra chạm vào bên trong khung Vùng thở
+                    if engine.settings.enableBreathing {
+                        let bCenter = engine.resolvedChestCenter()
+                        let bSize = engine.resolvedChestSize()
+                        let nx = (startNormPt.x - bCenter.x) / max(0.05, bSize.width * 0.5)
+                        let ny = (startNormPt.y - bCenter.y) / max(0.05, bSize.height * 0.5)
+                        if nx * nx + ny * ny <= 1.15 {
+                            activeDrag = .moveBreathingRegion(startCenter: bCenter, startLocation: val.startLocation)
                             return
                         }
                     }
@@ -762,6 +863,13 @@ struct PhotoMotionView: View {
                     case .mouth:
                         engine.faces[0].mouthCenter = CGPoint(x: nx, y: ny)
                     }
+                case .moveBreathingRegion(let startCenter, let startLoc):
+                    let dxN = (val.location.x - startLoc.x) / max(1, rect.width)
+                    let dyN = (val.location.y - startLoc.y) / max(1, rect.height)
+                    engine.settings.breathingCenter = CGPoint(
+                        x: min(0.95, max(0.05, startCenter.x + dxN)),
+                        y: min(0.95, max(0.05, startCenter.y + dyN))
+                    )
                 }
             }
             .onEnded { _ in
@@ -954,8 +1062,37 @@ struct PhotoMotionView: View {
     }
 
     private var faceTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        let allFaceAndHairOn = engine.settings.enableBlink
+            && engine.settings.enableSmile
+            && engine.settings.enableBreathing
+            && engine.settings.enableWind
+        return ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 9) {
+                HStack(spacing: 8) {
+                    Button {
+                        let target = !allFaceAndHairOn
+                        if target {
+                            engine.ensureEditableFaceFeature()
+                        }
+                        engine.settings.enableBlink = target
+                        engine.settings.enableSmile = target
+                        engine.settings.enableBreathing = target
+                        engine.settings.enableWind = target
+                    } label: {
+                        Label(allFaceAndHairOn ? "Tắt tất cả" : "Bật tất cả", systemImage: allFaceAndHairOn ? "sparkles.slash" : "sparkles")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(allFaceAndHairOn ? Color.gray.opacity(0.45) : Color.cyan)
+                            .foregroundColor(allFaceAndHairOn ? .white : .black)
+                            .clipShape(Capsule())
+                    }
+                    Spacer()
+                    Text("Mắt + Cười + Thở + Tóc VFX")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.65))
+                }
+
                 HStack(spacing: 8) {
                     Text(engine.isDetectingFaces
                          ? "Đang nhận diện..."
@@ -1036,6 +1173,19 @@ struct PhotoMotionView: View {
                     .foregroundColor(.white)
 
                 if engine.settings.enableBreathing {
+                    HStack {
+                        Text("Kéo khung xanh ngọc trên ảnh để chỉnh vị trí Cổ → Ngực")
+                            .font(.caption2)
+                            .foregroundColor(.mint)
+                        Spacer()
+                        if engine.settings.breathingCenter != nil {
+                            Button("Đặt lại") {
+                                engine.settings.breathingCenter = nil
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.cyan)
+                        }
+                    }
                     sliderRow(
                         title: "Độ sâu thở",
                         value: $engine.settings.breathingIntensity,
@@ -1404,6 +1554,7 @@ struct SavedPhotoMotionPlayerView: View {
     var onSingleTap: () -> Void
 
     @AppStorage("selectedMotionMusicFilename") private var selectedMotionMusicFilename: String = ""
+    @AppStorage("selectedMotionMusicListJSON") private var selectedMotionMusicListJSON: String = "[]"
     @AppStorage("motionMusicEnabled") private var motionMusicEnabled: Bool = true
     @State private var engine: PhotoMotionEngine?
     @State private var fallbackImage: UIImage?
@@ -1460,7 +1611,7 @@ struct SavedPhotoMotionPlayerView: View {
                     engine?.isPlaying = true
                     engine?.startSensors()
                 }
-                musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: true)
+                musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: true)
             } else {
                 engine?.isPlaying = false
                 engine?.stopSensors()
@@ -1475,7 +1626,10 @@ struct SavedPhotoMotionPlayerView: View {
             musicPlayer.stop()
         }
         .onChange(of: motionMusicEnabled) { _ in
-            musicPlayer.sync(filename: selectedMotionMusicFilename, enabled: motionMusicEnabled, isPlaying: isActive)
+            musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: isActive)
+        }
+        .onChange(of: selectedMotionMusicListJSON) { newList in
+            musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: newList, enabled: motionMusicEnabled, isPlaying: isActive)
         }
     }
 
