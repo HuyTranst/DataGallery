@@ -225,6 +225,28 @@ struct HairCluster: Identifiable, Codable, Equatable {
     var anchor: CGPoint
     var rotation: Float = 0
     var strandCount: Int = 80
+    var gatherRoot: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, anchor, rotation, strandCount, gatherRoot
+    }
+
+    init(id: UUID = UUID(), anchor: CGPoint, rotation: Float = 0, strandCount: Int = 80, gatherRoot: Bool = false) {
+        self.id = id
+        self.anchor = anchor
+        self.rotation = rotation
+        self.strandCount = strandCount
+        self.gatherRoot = gatherRoot
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        anchor = try c.decode(CGPoint.self, forKey: .anchor)
+        rotation = try c.decodeIfPresent(Float.self, forKey: .rotation) ?? 0
+        strandCount = try c.decodeIfPresent(Int.self, forKey: .strandCount) ?? 80
+        gatherRoot = try c.decodeIfPresent(Bool.self, forKey: .gatherRoot) ?? false
+    }
 }
 
 struct MotionSettings: Codable {
@@ -237,8 +259,8 @@ struct MotionSettings: Codable {
 
     // Chớp mắt
     var enableBlink: Bool = false
-    var blinkInterval: Float = 3.0   // giây
-    var blinkStrength: Float = 1.15  // 0.4 ... 1.6
+    var blinkInterval: Float = 2.5   // giây
+    var blinkStrength: Float = 1.4   // 0.4 ... 1.6 (Rộng)
 
     // Mỉm cười lặp nhẹ theo chu kỳ
     var enableSmile: Bool = false
@@ -247,15 +269,26 @@ struct MotionSettings: Codable {
 
     // Nhịp thở nhẹ vùng cổ xuống ngực (có thể di chuyển vùng thở bằng tay)
     var enableBreathing: Bool = false
-    var breathingIntensity: Float = 0.65 // 0.1 ... 1.5
-    var breathingSpeed: Float = 1.0      // 0.5 ... 2.0
+    var breathingIntensity: Float = 1.1 // 0.1 ... 1.5
+    var breathingSpeed: Float = 1.1      // 0.5 ... 2.0
     var breathingCenter: CGPoint? = nil
     var breathingSize: CGSize = CGSize(width: 0.34, height: 0.24)
+
+    // Xoay đầu nhẹ qua trái/phải theo chu kỳ
+    var enableHeadTurn: Bool = false
+    var headTurnDirection: Int = 0   // 0: Trái & Phải, 1: Qua Trái, 2: Qua Phải
+    var headTurnAngle: Float = 0.45  // 0.15 ... 1.0
+    var headTurnSpeed: Float = 0.9   // 0.3 ... 2.0
+
+    // Nhép miệng theo file giọng nói TTS
+    var enableLipSync: Bool = false
+    var lipSyncIntensity: Float = 1.0 // 0.4 ... 1.6
+    var voiceFilename: String? = nil
 
     // VFX sợi tóc con màu đen bay nhẹ (nhiều cụm tóc có thể kéo & xoay, tối đa 7 cụm)
     var enableWind: Bool = false
     var windStrandCount: Int = 120   // tổng số sợi mặc định
-    var windIntensity: Float = 0.65  // 0.1 ... 1.5
+    var windIntensity: Float = 0.65  // 0.1 ... 3.0
     var windSpeed: Float = 1.0       // 0.3 ... 2.5
     var windDirection: WindDirection = .right
     var hairClusters: [HairCluster] = [
@@ -263,7 +296,7 @@ struct MotionSettings: Codable {
         HairCluster(anchor: CGPoint(x: 0.68, y: 0.28), rotation: 0, strandCount: 80)
     ]
 
-    // 6 Kỹ xảo VFX phần cứng Metal (thông số mặc định theo yêu cầu)
+    // 7 Kỹ xảo VFX phần cứng Metal (thông số mặc định theo yêu cầu)
     var vfxFog: Bool = false
     var vfxFogIntensity: Float = 0.95
     var vfxFogHeight: Float = 0.30   // 0.20 (20% dưới) ... 1.0 (Full màn hình)
@@ -278,6 +311,8 @@ struct MotionSettings: Codable {
     var vfxSnowIntensity: Float = 0.20
     var vfxRain: Bool = false
     var vfxRainIntensity: Float = 0.20
+    var vfxFireworks: Bool = false
+    var vfxFireworksIntensity: Float = 0.65
 
     var exportDuration: Double = 6.0 // giây
 
@@ -286,6 +321,8 @@ struct MotionSettings: Codable {
         case enableBlink, blinkInterval, blinkStrength
         case enableSmile, smileIntensity, smileInterval
         case enableBreathing, breathingIntensity, breathingSpeed, breathingCenter, breathingSize
+        case enableHeadTurn, headTurnDirection, headTurnAngle, headTurnSpeed
+        case enableLipSync, lipSyncIntensity, voiceFilename
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
         case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation
         case hairClusters
@@ -295,6 +332,7 @@ struct MotionSettings: Codable {
         case vfxFlash, vfxFlashIntensity
         case vfxSnow, vfxSnowIntensity
         case vfxRain, vfxRainIntensity
+        case vfxFireworks, vfxFireworksIntensity
         case vfxIntensity
         case exportDuration
     }
@@ -310,16 +348,23 @@ struct MotionSettings: Codable {
         elasticity = try c.decodeIfPresent(Float.self, forKey: .elasticity) ?? 0.45
         softness = try c.decodeIfPresent(Float.self, forKey: .softness) ?? 0.60
         enableBlink = try c.decodeIfPresent(Bool.self, forKey: .enableBlink) ?? false
-        blinkInterval = try c.decodeIfPresent(Float.self, forKey: .blinkInterval) ?? 3.0
-        blinkStrength = try c.decodeIfPresent(Float.self, forKey: .blinkStrength) ?? 1.15
+        blinkInterval = try c.decodeIfPresent(Float.self, forKey: .blinkInterval) ?? 2.5
+        blinkStrength = try c.decodeIfPresent(Float.self, forKey: .blinkStrength) ?? 1.4
         enableSmile = try c.decodeIfPresent(Bool.self, forKey: .enableSmile) ?? false
         smileIntensity = try c.decodeIfPresent(Float.self, forKey: .smileIntensity) ?? 0.45
         smileInterval = try c.decodeIfPresent(Float.self, forKey: .smileInterval) ?? 4.2
         enableBreathing = try c.decodeIfPresent(Bool.self, forKey: .enableBreathing) ?? false
-        breathingIntensity = try c.decodeIfPresent(Float.self, forKey: .breathingIntensity) ?? 0.65
-        breathingSpeed = try c.decodeIfPresent(Float.self, forKey: .breathingSpeed) ?? 1.0
+        breathingIntensity = try c.decodeIfPresent(Float.self, forKey: .breathingIntensity) ?? 1.1
+        breathingSpeed = try c.decodeIfPresent(Float.self, forKey: .breathingSpeed) ?? 1.1
         breathingCenter = try c.decodeIfPresent(CGPoint.self, forKey: .breathingCenter)
         breathingSize = try c.decodeIfPresent(CGSize.self, forKey: .breathingSize) ?? CGSize(width: 0.34, height: 0.24)
+        enableHeadTurn = try c.decodeIfPresent(Bool.self, forKey: .enableHeadTurn) ?? false
+        headTurnDirection = try c.decodeIfPresent(Int.self, forKey: .headTurnDirection) ?? 0
+        headTurnAngle = try c.decodeIfPresent(Float.self, forKey: .headTurnAngle) ?? 0.45
+        headTurnSpeed = try c.decodeIfPresent(Float.self, forKey: .headTurnSpeed) ?? 0.9
+        enableLipSync = try c.decodeIfPresent(Bool.self, forKey: .enableLipSync) ?? false
+        lipSyncIntensity = try c.decodeIfPresent(Float.self, forKey: .lipSyncIntensity) ?? 1.0
+        voiceFilename = try c.decodeIfPresent(String.self, forKey: .voiceFilename)
         enableWind = try c.decodeIfPresent(Bool.self, forKey: .enableWind) ?? false
         windStrandCount = try c.decodeIfPresent(Int.self, forKey: .windStrandCount) ?? 120
         windIntensity = try c.decodeIfPresent(Float.self, forKey: .windIntensity) ?? 0.65
@@ -354,6 +399,8 @@ struct MotionSettings: Codable {
         vfxSnowIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSnowIntensity) ?? 0.20
         vfxRain = try c.decodeIfPresent(Bool.self, forKey: .vfxRain) ?? false
         vfxRainIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxRainIntensity) ?? 0.20
+        vfxFireworks = try c.decodeIfPresent(Bool.self, forKey: .vfxFireworks) ?? false
+        vfxFireworksIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFireworksIntensity) ?? 0.65
         _ = legacyInt
         exportDuration = try c.decodeIfPresent(Double.self, forKey: .exportDuration) ?? 6.0
     }
@@ -377,6 +424,13 @@ struct MotionSettings: Codable {
         try c.encode(breathingSpeed, forKey: .breathingSpeed)
         try c.encodeIfPresent(breathingCenter, forKey: .breathingCenter)
         try c.encode(breathingSize, forKey: .breathingSize)
+        try c.encode(enableHeadTurn, forKey: .enableHeadTurn)
+        try c.encode(headTurnDirection, forKey: .headTurnDirection)
+        try c.encode(headTurnAngle, forKey: .headTurnAngle)
+        try c.encode(headTurnSpeed, forKey: .headTurnSpeed)
+        try c.encode(enableLipSync, forKey: .enableLipSync)
+        try c.encode(lipSyncIntensity, forKey: .lipSyncIntensity)
+        try c.encodeIfPresent(voiceFilename, forKey: .voiceFilename)
         try c.encode(enableWind, forKey: .enableWind)
         try c.encode(windStrandCount, forKey: .windStrandCount)
         try c.encode(windIntensity, forKey: .windIntensity)
@@ -397,6 +451,8 @@ struct MotionSettings: Codable {
         try c.encode(vfxSnowIntensity, forKey: .vfxSnowIntensity)
         try c.encode(vfxRain, forKey: .vfxRain)
         try c.encode(vfxRainIntensity, forKey: .vfxRainIntensity)
+        try c.encode(vfxFireworks, forKey: .vfxFireworks)
+        try c.encode(vfxFireworksIntensity, forKey: .vfxFireworksIntensity)
         try c.encode(exportDuration, forKey: .exportDuration)
     }
 }
@@ -527,7 +583,8 @@ struct FaceMotionGPU {
     var blinkAmount: Float
     var smileAmount: Float
     var breathAmount: Float
-    var padding: SIMD2<Float> = .zero
+    var headTurnAmount: Float = 0
+    var mouthOpenAmount: Float = 0
 }
 
 struct HairStrandGPU {
@@ -586,7 +643,8 @@ struct FaceMotionGPU {
     float blinkAmount;
     float smileAmount;
     float breathAmount;
-    float2 padding;
+    float headTurnAmount;
+    float mouthOpenAmount;
 };
 
 struct HairStrandGPU {
@@ -761,7 +819,29 @@ fragment float4 motionFragmentShader(
         }
     }
 
-    // 3. Chớp mắt (loại bỏ hoàn toàn đốm đen chân mày) & Mỉm cười lặp nhẹ
+    // 2b. Xoay đầu nhẹ qua trái / phải rồi trở lại vị trí cũ theo chu kỳ
+    for (int f = 0; f < uniforms.faceCount; f++) {
+        FaceMotionGPU face = faces[f];
+        if (abs(face.headTurnAmount) > 0.0005) {
+            float2 headCenter = (face.leftEyeCenter + face.rightEyeCenter) * 0.35 + face.mouthCenter * 0.30;
+            float eyeSpan = length(face.leftEyeCenter - face.rightEyeCenter);
+            float headRad = max(0.14, eyeSpan * 2.65);
+            float2 d = sampleUV - headCenter;
+            d.x *= aspect;
+            float r = length(d) / headRad;
+            if (r < 1.0) {
+                float w = pow(1.0 - r * r, 1.8);
+                float ang = face.headTurnAmount * w;
+                float2 rotated = rotate2D(d, -ang);
+                // Thêm chút dịch chuyển ngang tạo cảm giác góc nghiêng 3D tự nhiên
+                rotated.x -= face.headTurnAmount * 0.09 * w;
+                rotated.x /= aspect;
+                sampleUV = headCenter + rotated;
+            }
+        }
+    }
+
+    // 3. Chớp mắt (loại bỏ hoàn toàn đốm đen chân mày) & Mỉm cười lặp nhẹ & Nhép miệng TTS
     for (int f = 0; f < uniforms.faceCount; f++) {
         FaceMotionGPU face = faces[f];
 
@@ -819,6 +899,32 @@ fragment float4 motionFragmentShader(
                 float widenX = sign(nx) * mx * 0.06 * face.smileAmount * cornerFactor * radial;
 
                 float2 localShift = float2(widenX, liftY);
+                float2 worldShift = rotate2D(localShift, face.mouthAngle);
+                worldShift.x /= aspect;
+                sampleUV -= worldShift;
+            }
+        }
+
+        if (face.mouthOpenAmount > 0.005) {
+            float2 d = sampleUV - face.mouthCenter;
+            d.x *= aspect;
+            float2 local = rotate2D(d, -face.mouthAngle);
+
+            float mx = max(0.022, face.mouthSize.x * aspect * 1.10);
+            float my = max(0.016, face.mouthSize.y * 2.55);
+
+            float nx = local.x / mx;
+            float ny = local.y / my;
+            float dist2 = nx * nx + ny * ny;
+
+            if (dist2 < 1.0) {
+                float radial = pow(1.0 - dist2, 1.45);
+                float openAmt = face.mouthOpenAmount;
+                // Môi dưới & cằm hạ xuống rõ hơn, môi trên nhích nhẹ
+                float jawPull = (ny >= 0.0)
+                    ? (-my * 0.52 * openAmt * radial)
+                    : (my * 0.14 * openAmt * radial);
+                float2 localShift = float2(0.0, jawPull);
                 float2 worldShift = rotate2D(localShift, face.mouthAngle);
                 worldShift.x /= aspect;
                 sampleUV -= worldShift;
@@ -957,6 +1063,49 @@ fragment float4 motionFragmentShader(
             }
         }
         rgb = clamp(rgb + float3(0.92, 0.96, 1.0) * (flashGlow * flashInt), 0.0, 1.0);
+    }
+
+    // 9. VFX: Bắn pháo hoa chúc mừng trên sân khấu (đa màu sắc rực rỡ)
+    if (uniforms.vfxExtra.w > 0.001) {
+        float fwInt = uniforms.vfxExtra.w;
+        float3 fwGlow = float3(0.0);
+        for (int b = 0; b < 5; b++) {
+            float cycleLen = 2.6 + float(b) * 0.35;
+            float t = fract((vt + float(b) * 0.71) / cycleLen);
+            float cycleIdx = floor((vt + float(b) * 0.71) / cycleLen);
+            float rndX = hash21(float2(float(b) * 13.7, cycleIdx * 5.3));
+            float rndY = hash21(float2(float(b) * 29.1, cycleIdx * 11.9));
+            float2 center = float2(0.16 + rndX * 0.68, 0.14 + rndY * 0.34);
+
+            float3 palette = (b == 0) ? float3(1.0, 0.84, 0.25)
+                           : ((b == 1) ? float3(1.0, 0.32, 0.68)
+                           : ((b == 2) ? float3(0.30, 0.88, 1.0)
+                           : ((b == 3) ? float3(1.0, 0.52, 0.18)
+                           : float3(0.42, 1.0, 0.62))));
+
+            // Tia phóng lên từ sân khấu (t < 0.20)
+            if (t < 0.20) {
+                float rt = t / 0.20;
+                float2 rocketPos = mix(float2(center.x, 0.98), center, rt);
+                float2 dp = float2((uv.x - rocketPos.x) * aspect, uv.y - rocketPos.y);
+                float headGlow = exp(-length(dp) * 42.0);
+                fwGlow += palette * headGlow * 0.9;
+            } else {
+                // Bùng nổ tia pháo hoa tròn & rơi nhẹ theo trọng lực
+                float bt = (t - 0.20) / 0.80;
+                float fade = (1.0 - smoothstep(0.45, 1.0, bt));
+                float maxR = 0.08 + 0.14 * pow(bt, 0.55);
+                float2 dp = float2((uv.x - center.x) * aspect, uv.y - center.y - 0.05 * bt * bt);
+                float dist = length(dp);
+                float ang = atan2(dp.y, dp.x);
+                float rays = pow(max(0.0, cos(ang * 18.0 + float(b) * 2.1)), 10.0);
+                float ring = exp(-pow((dist - maxR) * 32.0, 2.0));
+                float innerSparks = exp(-pow((dist - maxR * 0.62) * 38.0, 2.0)) * 0.7;
+                float coreFlash = exp(-dist * 18.0) * exp(-bt * 6.5);
+                fwGlow += palette * ((ring * (0.35 + 0.95 * rays) + innerSparks * rays) * fade + coreFlash * 0.85);
+            }
+        }
+        rgb = clamp(rgb + fwGlow * (fwInt * 1.15), 0.0, 1.0);
     }
 
     return float4(rgb, baseCol.a);
@@ -1266,11 +1415,19 @@ final class PhotoMotionEngine: ObservableObject {
             if oldValue.hairClusters != settings.hairClusters || oldValue.windStrandCount != settings.windStrandCount {
                 rebuildHairStrands()
             }
+            if oldValue.voiceFilename != settings.voiceFilename || oldValue.enableLipSync != settings.enableLipSync {
+                reloadVoiceEnvelopeIfNeeded()
+            }
         }
     }
     @Published var isPlaying: Bool = true
     @Published var isDetectingFaces: Bool = false
     @Published var hasSavedPreset: Bool = false
+    @Published private(set) var voiceEnvelope: [Float] = []
+    @Published private(set) var voiceDuration: Double = 0
+    /// Thời gian phát thực tế từ trình phát giọng nói (để đồng bộ nhép miệng chính xác)
+    var currentVoicePlaybackTime: Double? = nil
+    private var loadedVoiceKey: String? = nil
 
     let sourceImage: UIImage
     let sourceURL: URL?
@@ -1323,6 +1480,7 @@ final class PhotoMotionEngine: ObservableObject {
             addTwoDefaultCircles()
         }
         rebuildHairStrands()
+        reloadVoiceEnvelopeIfNeeded()
     }
 
     /// Tải ảnh đã giảm kích thước hợp lý (tối đa 1500px) bằng ImageIO trên background thread để tiết kiệm RAM
@@ -1354,7 +1512,7 @@ final class PhotoMotionEngine: ObservableObject {
 
         guard let device else { return }
         polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 16 * 360, options: .storageModeShared)
-        strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 700, options: .storageModeShared)
+        strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 1400, options: .storageModeShared)
         sourceTexture = Self.makeBGRA8Texture(device: device, image: sourceImage)
     }
 
@@ -1685,7 +1843,7 @@ final class PhotoMotionEngine: ObservableObject {
         selectedHairClusterID = settings.hairClusters.first?.id
     }
 
-    /// Tạo sợi tóc con màu đen theo từng cụm (mỗi cụm có số sợi riêng, tối đa 100 sợi/cụm, tổng tối đa 700 sợi)
+    /// Tạo sợi tóc con màu đen theo từng cụm (mỗi cụm tối đa 200 sợi, có tùy chọn gom gọn phần trên đầu)
     func rebuildHairStrands() {
         var strands: [HairStrandGPU] = []
         let faceH = Float(faces.first?.faceBox.height ?? 0.30)
@@ -1697,7 +1855,7 @@ final class PhotoMotionEngine: ObservableObject {
         }
 
         for (cIdx, cluster) in clusters.enumerated() {
-            let count = min(100, max(5, cluster.strandCount))
+            let count = min(200, max(5, cluster.strandCount))
             for sIdx in 0..<count {
                 let seed = sIdx * 11 + cIdx * 97 + 17
                 let r1 = pseudoRand(seed * 3 + 1)
@@ -1707,8 +1865,16 @@ final class PhotoMotionEngine: ObservableObject {
 
                 let isRightSide = cluster.anchor.x >= 0.5
                 let hairRot = cluster.rotation
-                let rawOffX = (r1 - 0.5) * 0.055 + (isRightSide ? 0.015 : -0.015) * r2
-                let rawOffY = (r2 - 0.35) * 0.14
+                let rawOffX: Float
+                let rawOffY: Float
+                if cluster.gatherRoot {
+                    // Gom gọn phần gốc trên đầu để không tua ra ngoài
+                    rawOffX = (r1 - 0.5) * 0.010
+                    rawOffY = (r2 - 0.25) * 0.018
+                } else {
+                    rawOffX = (r1 - 0.5) * 0.055 + (isRightSide ? 0.015 : -0.015) * r2
+                    rawOffY = (r2 - 0.35) * 0.14
+                }
                 let rc = cos(hairRot), rs = sin(hairRot)
                 let rootOffsetX = rawOffX * rc - rawOffY * rs
                 let rootOffsetY = rawOffX * rs + rawOffY * rc
@@ -1716,8 +1882,8 @@ final class PhotoMotionEngine: ObservableObject {
                 let ry = Float(min(0.97, max(0.03, cluster.anchor.y + CGFloat(rootOffsetY))))
 
                 let sideSign: Float = isRightSide ? -1.0 : 1.0
-                let baseAngle = Float.pi * 0.5 + hairRot + sideSign * (0.05 + (r3 - 0.35) * 0.42)
-                let spread = (r4 - 0.5) * 0.55 + (isRightSide ? 0.10 : -0.10) * r1
+                let baseAngle = Float.pi * 0.5 + hairRot + sideSign * (0.05 + (r3 - 0.35) * (cluster.gatherRoot ? 0.22 : 0.42))
+                let spread = (r4 - 0.5) * (cluster.gatherRoot ? 0.68 : 0.55) + (isRightSide ? 0.10 : -0.10) * r1
                 let len = (0.09 + r3 * 0.15) * scaleLen
                 let thick: Float = 0.0008 + r4 * 0.0010
                 let curl = (r1 - 0.5) * 0.48
@@ -1873,6 +2039,119 @@ final class PhotoMotionEngine: ObservableObject {
         return (0.5 - 0.5 * cos(phase)) * settings.breathingIntensity
     }
 
+    private func currentHeadTurnAmount(atTime t: Float) -> Float {
+        guard settings.enableHeadTurn else { return 0 }
+        let spd = max(0.2, settings.headTurnSpeed)
+        let maxRad = settings.headTurnAngle * 0.14
+        switch settings.headTurnDirection {
+        case 1:
+            // Xoay nhẹ qua Trái rồi trở lại vị trí cũ theo chu kỳ
+            let p = t * spd * 1.45
+            return -(0.5 - 0.5 * cos(p)) * maxRad
+        case 2:
+            // Xoay nhẹ qua Phải rồi trở lại vị trí cũ theo chu kỳ
+            let p = t * spd * 1.45
+            return (0.5 - 0.5 * cos(p)) * maxRad
+        default:
+            // Xoay luân phiên Trái <-> Phải mượt mà
+            return sin(t * spd * 1.25) * maxRad
+        }
+    }
+
+    var activeVoiceURL: URL? {
+        guard let name = settings.voiceFilename, !name.isEmpty else { return nil }
+        let vURL = DataManager.shared.voicesDirectoryURL.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: vURL.path) { return vURL }
+        let mURL = DataManager.shared.musicDirectoryURL.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: mURL.path) { return mURL }
+        return nil
+    }
+
+    func reloadVoiceEnvelopeIfNeeded() {
+        guard settings.enableLipSync, let url = activeVoiceURL else {
+            loadedVoiceKey = nil
+            voiceEnvelope = []
+            voiceDuration = 0
+            return
+        }
+        let key = url.path
+        if loadedVoiceKey == key, !voiceEnvelope.isEmpty { return }
+        loadedVoiceKey = key
+
+        Task.detached(priority: .userInitiated) {
+            let result = Self.extractAudioEnvelope(from: url, sampleRateHz: 30.0)
+            await MainActor.run {
+                self.voiceEnvelope = result.envelope
+                self.voiceDuration = result.duration
+            }
+        }
+    }
+
+    nonisolated private static func extractAudioEnvelope(from url: URL, sampleRateHz: Double) -> (envelope: [Float], duration: Double) {
+        guard let audioFile = try? AVAudioFile(forReading: url) else {
+            return ([], 0)
+        }
+        let sr = audioFile.processingFormat.sampleRate
+        let totalFrames = AVAudioFrameCount(audioFile.length)
+        guard sr > 0, totalFrames > 0 else { return ([], 0) }
+        let duration = Double(totalFrames) / sr
+        let framesPerBin = max(1, Int((sr / sampleRateHz).rounded()))
+
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: AVAudioFrameCount(framesPerBin)) else {
+            return ([], 0)
+        }
+
+        var bins: [Float] = []
+        var maxPeak: Float = 0.001
+        while audioFile.framePosition < audioFile.length {
+            buffer.frameLength = 0
+            do {
+                try audioFile.read(into: buffer, frameCount: AVAudioFrameCount(framesPerBin))
+            } catch {
+                break
+            }
+            let count = Int(buffer.frameLength)
+            if count == 0 { break }
+            var sumSq: Float = 0
+            if let ch0 = buffer.floatChannelData?[0] {
+                for i in 0..<count {
+                    let s = ch0[i]
+                    sumSq += s * s
+                }
+            }
+            let rms = sqrt(sumSq / Float(count))
+            if rms > maxPeak { maxPeak = rms }
+            bins.append(rms)
+        }
+
+        // Chuẩn hóa 0..1 và làm mượt nhẹ để khẩu hình mở tự nhiên
+        var smoothed: [Float] = []
+        smoothed.reserveCapacity(bins.count)
+        var prev: Float = 0
+        for raw in bins {
+            let norm = min(1.0, max(0.0, (raw / max(0.015, maxPeak * 0.85)) * 1.15))
+            let gated = norm < 0.06 ? 0.0 : norm
+            let smooth = prev * 0.42 + gated * 0.58
+            prev = smooth
+            smoothed.append(smooth)
+        }
+        return (smoothed, duration)
+    }
+
+    private func currentMouthOpenAmount(atTime t: Float) -> Float {
+        guard settings.enableLipSync else { return 0 }
+        let sampleTime = currentVoicePlaybackTime ?? Double(t)
+        if !voiceEnvelope.isEmpty, voiceDuration > 0.05 {
+            let wrapped = sampleTime.truncatingRemainder(dividingBy: voiceDuration)
+            let frac = max(0, min(0.9999, wrapped / voiceDuration))
+            let idx = min(voiceEnvelope.count - 1, max(0, Int(frac * Double(voiceEnvelope.count))))
+            return min(1.4, voiceEnvelope[idx] * settings.lipSyncIntensity)
+        }
+        // Fallback nếu chưa chọn file âm thanh: khẩu hình nói nhẹ theo nhịp
+        let syllable = max(0, sin(t * 9.5) * 0.6 + sin(t * 14.3) * 0.4)
+        return Float(syllable) * 0.45 * settings.lipSyncIntensity
+    }
+
     // MARK: - Metal Rendering (Pass 1: Warp + Pass 2: VFX 200 Hair Strands)
 
     func render(to drawable: CAMetalDrawable, viewportSize: CGSize) {
@@ -1927,6 +2206,8 @@ final class PhotoMotionEngine: ObservableObject {
         let blink = currentBlinkAmount(atTime: time)
         let smile = currentSmileAmount(atTime: time)
         let breath = currentBreathAmount(atTime: time)
+        let headTurn = currentHeadTurnAmount(atTime: time)
+        let mouthOpen = currentMouthOpenAmount(atTime: time)
 
         let customChestC = resolvedChestCenter()
         let customChestS = resolvedChestSize()
@@ -1952,7 +2233,9 @@ final class PhotoMotionEngine: ObservableObject {
                 mouthAngle: f.mouthAngle,
                 blinkAmount: blink,
                 smileAmount: smile,
-                breathAmount: breath
+                breathAmount: breath,
+                headTurnAmount: headTurn,
+                mouthOpenAmount: mouthOpen
             )
         }
 
@@ -1965,7 +2248,8 @@ final class PhotoMotionEngine: ObservableObject {
                 chestCenter: SIMD2<Float>(Float(customChestC.x), Float(customChestC.y)),
                 chestSize: SIMD2<Float>(Float(customChestS.width), Float(customChestS.height)),
                 leftEyeAngle: 0, rightEyeAngle: 0, mouthAngle: 0,
-                blinkAmount: 0, smileAmount: 0, breathAmount: breath
+                blinkAmount: 0, smileAmount: 0, breathAmount: breath,
+                headTurnAmount: 0, mouthOpenAmount: 0
             ))
         }
 
@@ -1977,7 +2261,8 @@ final class PhotoMotionEngine: ObservableObject {
                 mouthCenter: .zero, mouthSize: .zero,
                 chestCenter: .zero, chestSize: .zero,
                 leftEyeAngle: 0, rightEyeAngle: 0, mouthAngle: 0,
-                blinkAmount: 0, smileAmount: 0, breathAmount: 0
+                blinkAmount: 0, smileAmount: 0, breathAmount: 0,
+                headTurnAmount: 0, mouthOpenAmount: 0
             ))
         }
 
@@ -2000,7 +2285,7 @@ final class PhotoMotionEngine: ObservableObject {
                 settings.vfxRain ? settings.vfxRainIntensity : 0.0,
                 settings.vfxLeaves ? settings.vfxLeavesIntensity : 0.0,
                 settings.vfxFogHeight,
-                0
+                settings.vfxFireworks ? settings.vfxFireworksIntensity : 0.0
             )
         )
 
@@ -2016,8 +2301,8 @@ final class PhotoMotionEngine: ObservableObject {
         encoder.setFragmentBytes(faceArray, length: MemoryLayout<FaceMotionGPU>.stride * faceArray.count, index: 3)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
-        // Pass 2: VFX Tóc con màu đen bay tự nhiên (lên tới 700 sợi qua MTLBuffer)
-        let activeCount = settings.enableWind ? min(hairStrands.count, 700) : 0
+        // Pass 2: VFX Tóc con màu đen bay tự nhiên (lên tới 1400 sợi qua MTLBuffer)
+        let activeCount = settings.enableWind ? min(hairStrands.count, 1400) : 0
         if activeCount > 0, let hairPipelineState, let strandBuffer {
             let activeStrands = Array(hairStrands.prefix(activeCount))
             activeStrands.withUnsafeBytes { ptr in

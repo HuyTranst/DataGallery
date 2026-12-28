@@ -108,6 +108,66 @@ final class MotionMusicLoopPlayer: ObservableObject {
     }
 }
 
+/// Bộ phát file giọng nói TTS lặp lại và đồng bộ thời gian thực cho hiệu ứng nhép miệng
+@MainActor
+final class MotionVoiceLoopPlayer: ObservableObject {
+    private var audioPlayer: AVAudioPlayer?
+    private var syncTimer: Timer?
+    private var activePath: String = ""
+    weak var boundEngine: PhotoMotionEngine?
+
+    func sync(engine: PhotoMotionEngine?, isPlaying: Bool) {
+        self.boundEngine = engine
+        guard let engine,
+              engine.settings.enableLipSync,
+              isPlaying,
+              let url = engine.activeVoiceURL else {
+            stop()
+            return
+        }
+
+        if let audioPlayer, activePath == url.path {
+            if !audioPlayer.isPlaying {
+                audioPlayer.play()
+            }
+            startTimerIfNeeded()
+            return
+        }
+
+        stop()
+        activePath = url.path
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+
+        guard let player = try? AVAudioPlayer(contentsOf: url) else { return }
+        player.numberOfLoops = -1
+        player.prepareToPlay()
+        player.play()
+        audioPlayer = player
+        startTimerIfNeeded()
+    }
+
+    private func startTimerIfNeeded() {
+        guard syncTimer == nil else { return }
+        syncTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let player = self.audioPlayer, let engine = self.boundEngine else { return }
+                engine.currentVoicePlaybackTime = player.currentTime
+            }
+        }
+    }
+
+    func stop() {
+        syncTimer?.invalidate()
+        syncTimer = nil
+        audioPlayer?.stop()
+        audioPlayer = nil
+        activePath = ""
+        boundEngine?.currentVoicePlaybackTime = nil
+    }
+}
+
 /// Khung hiển thị Metal 60 FPS cho hiệu ứng Motion trên ảnh
 struct MotionMetalCanvas: UIViewRepresentable {
     @ObservedObject var engine: PhotoMotionEngine
@@ -201,6 +261,8 @@ struct PhotoMotionView: View {
 
     @StateObject private var engine: PhotoMotionEngine
     @StateObject private var musicPlayer = MotionMusicLoopPlayer()
+    @StateObject private var voicePlayer = MotionVoiceLoopPlayer()
+    @State private var showingVoicePicker: Bool = false
     @State private var activeTab: MotionEditorTab = .regions
     @State private var showOverlay: Bool = true
     @State private var isFreehandMode: Bool = false
@@ -321,10 +383,12 @@ struct PhotoMotionView: View {
                 engine.detectFaces()
             }
             musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
+            voicePlayer.sync(engine: engine, isPlaying: engine.isPlaying)
         }
         .onDisappear {
             engine.stopSensors()
             musicPlayer.stop()
+            voicePlayer.stop()
         }
         .onChange(of: motionMusicEnabled) { _ in
             musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: engine.isPlaying)
@@ -334,6 +398,17 @@ struct PhotoMotionView: View {
         }
         .onChange(of: engine.isPlaying) { playing in
             musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: playing)
+            voicePlayer.sync(engine: engine, isPlaying: playing)
+        }
+        .onChange(of: engine.settings.enableLipSync) { _ in
+            voicePlayer.sync(engine: engine, isPlaying: engine.isPlaying)
+        }
+        .onChange(of: engine.settings.voiceFilename) { _ in
+            voicePlayer.sync(engine: engine, isPlaying: engine.isPlaying)
+        }
+        .sheet(isPresented: $showingVoicePicker) {
+            MotionVoicePickerSheet(selectedFilename: $engine.settings.voiceFilename)
+                .environmentObject(dataManager)
         }
         .alert("Thông báo", isPresented: Binding(
             get: { exportAlertMessage != nil },
@@ -1202,6 +1277,73 @@ struct PhotoMotionView: View {
 
                 Divider().background(Color.white.opacity(0.2))
 
+                Toggle("Xoay đầu nhẹ theo chu kỳ", isOn: $engine.settings.enableHeadTurn)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+
+                if engine.settings.enableHeadTurn {
+                    Picker("Hướng xoay", selection: $engine.settings.headTurnDirection) {
+                        Text("Trái & Phải").tag(0)
+                        Text("Qua Trái").tag(1)
+                        Text("Qua Phải").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    sliderRow(
+                        title: "Góc xoay",
+                        value: $engine.settings.headTurnAngle,
+                        range: 0.15...1.0,
+                        label: "\(Int(engine.settings.headTurnAngle * 100))%"
+                    )
+                    sliderRow(
+                        title: "Tốc độ xoay",
+                        value: $engine.settings.headTurnSpeed,
+                        range: 0.3...2.0,
+                        label: String(format: "%.1fx", engine.settings.headTurnSpeed)
+                    )
+                }
+
+                Divider().background(Color.white.opacity(0.2))
+
+                Toggle("Nhép miệng theo giọng nói (TTS)", isOn: $engine.settings.enableLipSync)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+
+                if engine.settings.enableLipSync {
+                    HStack(spacing: 8) {
+                        Button {
+                            showingVoicePicker = true
+                        } label: {
+                            Label(
+                                engine.settings.voiceFilename ?? "Chọn file giọng nói (TTS)...",
+                                systemImage: "waveform.and.mic"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.cyan.opacity(0.22))
+                            .foregroundColor(.cyan)
+                            .clipShape(Capsule())
+                        }
+                        Spacer()
+                        if engine.settings.voiceFilename != nil {
+                            Button("Bỏ chọn") {
+                                engine.settings.voiceFilename = nil
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.red)
+                        }
+                    }
+                    sliderRow(
+                        title: "Độ mở miệng",
+                        value: $engine.settings.lipSyncIntensity,
+                        range: 0.4...1.6,
+                        label: String(format: "%.1fx", engine.settings.lipSyncIntensity)
+                    )
+                }
+
+                Divider().background(Color.white.opacity(0.2))
+
                 Toggle("VFX Tóc con đen bay nhẹ", isOn: $engine.settings.enableWind)
                     .font(.subheadline)
                     .foregroundColor(.white)
@@ -1263,16 +1405,27 @@ struct PhotoMotionView: View {
                                     title: "Sợi cụm này",
                                     value: Binding(
                                         get: {
-                                            Float(engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.strandCount ?? 60)
+                                            Float(engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.strandCount ?? 80)
                                         },
                                         set: { newVal in
                                             guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == selClusterID }) else { return }
                                             engine.settings.hairClusters[idx].strandCount = Int((newVal / 5).rounded() * 5)
                                         }
                                     ),
-                                    range: 10...100,
+                                    range: 10...200,
                                     label: "\(selCluster.strandCount) sợi"
                                 )
+                                Toggle("Gom gọn phần trên đầu", isOn: Binding(
+                                    get: {
+                                        engine.settings.hairClusters.first(where: { $0.id == selClusterID })?.gatherRoot ?? false
+                                    },
+                                    set: { newVal in
+                                        guard let idx = engine.settings.hairClusters.firstIndex(where: { $0.id == selClusterID }) else { return }
+                                        engine.settings.hairClusters[idx].gatherRoot = newVal
+                                    }
+                                ))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.white)
                             }
                         }
                         .padding(8)
@@ -1289,7 +1442,7 @@ struct PhotoMotionView: View {
                     sliderRow(
                         title: "Độ mạnh gió",
                         value: $engine.settings.windIntensity,
-                        range: 0.1...1.5,
+                        range: 0.1...3.0,
                         label: String(format: "%.1fx", engine.settings.windIntensity)
                     )
                     sliderRow(
@@ -1325,6 +1478,7 @@ struct PhotoMotionView: View {
                     vfxToggleButton(title: "Flash phóng viên", icon: "camera.aperture", isOn: $engine.settings.vfxFlash)
                     vfxToggleButton(title: "Tuyết rơi", icon: "snowflake", isOn: $engine.settings.vfxSnow)
                     vfxToggleButton(title: "Mưa rơi", icon: "cloud.rain.fill", isOn: $engine.settings.vfxRain)
+                    vfxToggleButton(title: "Pháo hoa sân khấu", icon: "sparkles", isOn: $engine.settings.vfxFireworks)
                 }
 
                 if engine.settings.vfxFog {
@@ -1373,6 +1527,9 @@ struct PhotoMotionView: View {
                 }
                 if engine.settings.vfxRain {
                     sliderRow(title: "Mật độ mưa", value: $engine.settings.vfxRainIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxRainIntensity))
+                }
+                if engine.settings.vfxFireworks {
+                    sliderRow(title: "Độ sáng pháo hoa", value: $engine.settings.vfxFireworksIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxFireworksIntensity))
                 }
             }
         }
@@ -1546,6 +1703,79 @@ struct PhotoMotionView: View {
     }
 }
 
+/// Sheet chọn hoặc nhập file giọng nói (TTS) cho hiệu ứng nhép miệng
+struct MotionVoicePickerSheet: View {
+    @EnvironmentObject private var dataManager: DataManager
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selectedFilename: String?
+    @State private var showingImporter: Bool = false
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section("File giọng nói đã tạo / đã lưu") {
+                    if dataManager.voiceFiles.isEmpty {
+                        Text("Chưa có file giọng nói nào. Bạn có thể tạo giọng AI trong Cài đặt hoặc bấm \"Nhập từ Tệp\" bên dưới.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(dataManager.voiceFiles, id: \.self) { fileURL in
+                            let name = fileURL.lastPathComponent
+                            Button {
+                                selectedFilename = name
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "waveform")
+                                        .foregroundColor(.cyan)
+                                    Text(name)
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if selectedFilename == name {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundColor(.cyan)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        showingImporter = true
+                    } label: {
+                        Label("Nhập file giọng nói từ Tệp (MP3/M4A/WAV)...", systemImage: "folder.badge.plus")
+                    }
+                }
+            }
+            .navigationTitle("Chọn giọng nói nhép miệng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .fileImporter(
+                isPresented: $showingImporter,
+                allowedContentTypes: [.audio],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let first = urls.first {
+                    let count = dataManager.importVoiceFiles(from: [first])
+                    if count > 0, let newest = dataManager.voiceFiles.last {
+                        selectedFilename = newest.lastPathComponent
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .navigationViewStyle(.stack)
+    }
+}
+
 /// Trình phát Motion tự động khi duyệt ảnh trong MediaViewerView (nạp bất đồng bộ & chỉ giữ 1 engine cho trang đang xem)
 struct SavedPhotoMotionPlayerView: View {
     let url: URL
@@ -1559,6 +1789,7 @@ struct SavedPhotoMotionPlayerView: View {
     @State private var engine: PhotoMotionEngine?
     @State private var fallbackImage: UIImage?
     @StateObject private var musicPlayer = MotionMusicLoopPlayer()
+    @StateObject private var voicePlayer = MotionVoiceLoopPlayer()
 
     var body: some View {
         GeometryReader { geo in
@@ -1612,11 +1843,13 @@ struct SavedPhotoMotionPlayerView: View {
                     engine?.startSensors()
                 }
                 musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: true)
+                voicePlayer.sync(engine: engine, isPlaying: true)
             } else {
                 engine?.isPlaying = false
                 engine?.stopSensors()
                 engine = nil
                 musicPlayer.stop()
+                voicePlayer.stop()
             }
         }
         .onDisappear {
@@ -1624,6 +1857,7 @@ struct SavedPhotoMotionPlayerView: View {
             engine?.stopSensors()
             engine = nil
             musicPlayer.stop()
+            voicePlayer.stop()
         }
         .onChange(of: motionMusicEnabled) { _ in
             musicPlayer.sync(filename: selectedMotionMusicFilename, randomListJSON: selectedMotionMusicListJSON, enabled: motionMusicEnabled, isPlaying: isActive)
@@ -1649,5 +1883,78 @@ struct SavedPhotoMotionPlayerView: View {
             width: w,
             height: h
         )
+    }
+}
+
+/// Sheet chọn hoặc nhập file giọng nói (TTS) cho hiệu ứng nhép miệng
+struct MotionVoicePickerSheet: View {
+    @EnvironmentObject private var dataManager: DataManager
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selectedFilename: String?
+    @State private var showingImporter: Bool = false
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section("File giọng nói đã tạo / đã lưu") {
+                    if dataManager.voiceFiles.isEmpty {
+                        Text("Chưa có file giọng nói nào. Bạn có thể tạo giọng AI trong Cài đặt hoặc bấm \"Nhập từ Tệp\" bên dưới.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(dataManager.voiceFiles, id: \.self) { fileURL in
+                            let name = fileURL.lastPathComponent
+                            Button {
+                                selectedFilename = name
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "waveform")
+                                        .foregroundColor(.cyan)
+                                    Text(name)
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if selectedFilename == name {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundColor(.cyan)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button {
+                        showingImporter = true
+                    } label: {
+                        Label("Nhập file giọng nói từ Tệp (MP3/M4A/WAV)...", systemImage: "folder.badge.plus")
+                    }
+                }
+            }
+            .navigationTitle("Chọn giọng nói nhép miệng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+            .fileImporter(
+                isPresented: $showingImporter,
+                allowedContentTypes: [.audio],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let first = urls.first {
+                    let count = dataManager.importVoiceFiles(from: [first])
+                    if count > 0, let newest = dataManager.voiceFiles.last {
+                        selectedFilename = newest.lastPathComponent
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .navigationViewStyle(.stack)
     }
 }

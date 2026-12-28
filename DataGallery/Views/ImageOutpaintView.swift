@@ -271,9 +271,8 @@ struct ImageOutpaintView: View {
         let bandStartY = expandTop ? 0 : (h - bandH)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-        var bandPixels = [UInt8](repeating: 0, count: w * bandH * 4)
         guard let bandCtx = CGContext(
-            data: &bandPixels,
+            data: nil,
             width: w,
             height: bandH,
             bitsPerComponent: 8,
@@ -285,13 +284,15 @@ struct ImageOutpaintView: View {
         if let subCG = cgSrc.cropping(to: CGRect(x: 0, y: bandStartY, width: w, height: bandH)) {
             bandCtx.draw(subCG, in: CGRect(x: 0, y: 0, width: w, height: bandH))
         }
+        guard let bandData = bandCtx.data else { return image }
+        let bandPtr = bandData.assumingMemoryBound(to: UInt8.self)
+        let bandBPR = bandCtx.bytesPerRow
 
         // Chạy Vision Person Segmentation để biết cột nào ở mép đang chạm người -> loại bỏ khỏi mẫu nền!
         var personMaskRow = [Bool](repeating: false, count: w)
         if let personMaskCG = computePersonMaskCGImage(from: cgSrc, width: w, height: h) {
-            var maskBytes = [UInt8](repeating: 0, count: w * bandH)
             if let mCtx = CGContext(
-                data: &maskBytes,
+                data: nil,
                 width: w,
                 height: bandH,
                 bitsPerComponent: 8,
@@ -300,10 +301,14 @@ struct ImageOutpaintView: View {
                 bitmapInfo: CGImageAlphaInfo.none.rawValue
             ), let subMask = personMaskCG.cropping(to: CGRect(x: 0, y: bandStartY, width: w, height: bandH)) {
                 mCtx.draw(subMask, in: CGRect(x: 0, y: 0, width: w, height: bandH))
-                let checkRow = expandTop ? 0 : (bandH - 1)
-                for x in 0..<w {
-                    if maskBytes[checkRow * w + x] > 100 {
-                        personMaskRow[x] = true
+                if let mData = mCtx.data {
+                    let mPtr = mData.assumingMemoryBound(to: UInt8.self)
+                    let mBPR = mCtx.bytesPerRow
+                    let checkRow = expandTop ? 0 : (bandH - 1)
+                    for x in 0..<w {
+                        if mPtr[checkRow * mBPR + x] > 100 {
+                            personMaskRow[x] = true
+                        }
                     }
                 }
             }
@@ -321,15 +326,15 @@ struct ImageOutpaintView: View {
         let innerRow = expandTop ? (bandH - 1) : 0
 
         for x in 0..<w {
-            let eIdx = (edgeRow * w + x) * 4
-            let iIdx = (innerRow * w + x) * 4
-            colR[x] = Float(bandPixels[eIdx])
-            colG[x] = Float(bandPixels[eIdx + 1])
-            colB[x] = Float(bandPixels[eIdx + 2])
+            let eIdx = edgeRow * bandBPR + x * 4
+            let iIdx = innerRow * bandBPR + x * 4
+            colR[x] = Float(bandPtr[eIdx])
+            colG[x] = Float(bandPtr[eIdx + 1])
+            colB[x] = Float(bandPtr[eIdx + 2])
             // Hướng biến thiên ánh sáng từ trong ra ngoài biên (nhẹ, giữ tự nhiên)
-            gradR[x] = (colR[x] - Float(bandPixels[iIdx])) * 0.35
-            gradG[x] = (colG[x] - Float(bandPixels[iIdx + 1])) * 0.35
-            gradB[x] = (colB[x] - Float(bandPixels[iIdx + 2])) * 0.35
+            gradR[x] = (colR[x] - Float(bandPtr[iIdx])) * 0.35
+            gradG[x] = (colG[x] - Float(bandPtr[iIdx + 1])) * 0.35
+            gradB[x] = (colB[x] - Float(bandPtr[iIdx + 2])) * 0.35
         }
 
         // Lấp các cột dính người bằng nội suy tuyến tính mượt từ nền trái & phải
@@ -356,7 +361,19 @@ struct ImageOutpaintView: View {
         }
 
         // Tạo buffer ảnh mở rộng (w x addH) bằng nội suy không gian + kết cấu hữu cơ đa tần (KHÔNG lật gương)
-        var extPixels = [UInt8](repeating: 255, count: w * addH * 4)
+        guard let extCtx = CGContext(
+            data: nil,
+            width: w,
+            height: addH,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let extData = extCtx.data else {
+            return image
+        }
+        let extPtr = extData.assumingMemoryBound(to: UInt8.self)
+        let extBPR = extCtx.bytesPerRow
         let seedF = Float(seed) * 19.37
         let detailAmt = Float(textureDetail)
 
@@ -390,23 +407,15 @@ struct ImageOutpaintView: View {
                 let g = min(255, max(0, baseG + gradG[col] * distFrac + organic + grain))
                 let b = min(255, max(0, baseB + gradB[col] * distFrac + organic + grain))
 
-                let idx = (row * w + col) * 4
-                extPixels[idx] = UInt8(r)
-                extPixels[idx + 1] = UInt8(g)
-                extPixels[idx + 2] = UInt8(b)
-                extPixels[idx + 3] = 255
+                let idx = row * extBPR + col * 4
+                extPtr[idx] = UInt8(r)
+                extPtr[idx + 1] = UInt8(g)
+                extPtr[idx + 2] = UInt8(b)
+                extPtr[idx + 3] = 255
             }
         }
 
-        guard let extCtx = CGContext(
-            data: &extPixels,
-            width: w,
-            height: addH,
-            bitsPerComponent: 8,
-            bytesPerRow: w * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let extCG = extCtx.makeImage() else {
+        guard let extCG = extCtx.makeImage() else {
             return image
         }
 

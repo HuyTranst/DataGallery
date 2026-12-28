@@ -78,6 +78,7 @@ struct MediaViewerView: View {
                                             showControls.toggle()
                                         }
                                     }
+                                    .id("\(item.id)-\(motionReloadToken)")
                                 }
                             case .video:
                                 VideoPlayerView(
@@ -166,6 +167,7 @@ struct MediaViewerView: View {
                             currentIndex = currentIndex + 1
                         }
                     }
+                    motionReloadToken = UUID()
                 }
                 .environmentObject(dataManager)
             }
