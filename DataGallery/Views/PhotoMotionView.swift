@@ -1127,12 +1127,24 @@ struct PhotoMotionView: View {
                     vfxToggleButton(title: "Mưa rơi", icon: "cloud.rain.fill", isOn: $engine.settings.vfxRain)
                 }
 
-                sliderRow(
-                    title: "Cường độ VFX",
-                    value: $engine.settings.vfxIntensity,
-                    range: 0.2...1.5,
-                    label: String(format: "%.1fx", engine.settings.vfxIntensity)
-                )
+                if engine.settings.vfxFog {
+                    sliderRow(title: "Độ dày khói", value: $engine.settings.vfxFogIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxFogIntensity))
+                }
+                if engine.settings.vfxLeaves {
+                    sliderRow(title: "Cường độ lá rơi", value: $engine.settings.vfxLeavesIntensity, range: 0.2...1.5, label: String(format: "%.1fx", engine.settings.vfxLeavesIntensity))
+                }
+                if engine.settings.vfxSunClouds {
+                    sliderRow(title: "Độ sáng nắng", value: $engine.settings.vfxSunCloudsIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxSunCloudsIntensity))
+                }
+                if engine.settings.vfxFlash {
+                    sliderRow(title: "Độ chói Flash", value: $engine.settings.vfxFlashIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxFlashIntensity))
+                }
+                if engine.settings.vfxSnow {
+                    sliderRow(title: "Mật độ tuyết", value: $engine.settings.vfxSnowIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxSnowIntensity))
+                }
+                if engine.settings.vfxRain {
+                    sliderRow(title: "Mật độ mưa", value: $engine.settings.vfxRainIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxRainIntensity))
+                }
             }
         }
         .frame(maxHeight: 205)

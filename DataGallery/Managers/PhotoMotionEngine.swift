@@ -238,14 +238,19 @@ struct MotionSettings: Codable {
         HairCluster(anchor: CGPoint(x: 0.68, y: 0.28), rotation: 0, strandCount: 80)
     ]
 
-    // 6 Kỹ xảo VFX phần cứng Metal
+    // 6 Kỹ xảo VFX phần cứng Metal (cường độ chỉnh riêng cho từng kỹ xảo)
     var vfxFog: Bool = false
+    var vfxFogIntensity: Float = 0.95
     var vfxLeaves: Bool = false
+    var vfxLeavesIntensity: Float = 0.90
     var vfxSunClouds: Bool = false
+    var vfxSunCloudsIntensity: Float = 0.85
     var vfxFlash: Bool = false
+    var vfxFlashIntensity: Float = 0.90
     var vfxSnow: Bool = false
+    var vfxSnowIntensity: Float = 0.85
     var vfxRain: Bool = false
-    var vfxIntensity: Float = 0.85   // 0.2 ... 1.5
+    var vfxRainIntensity: Float = 0.85
 
     var exportDuration: Double = 6.0 // giây
 
@@ -256,7 +261,14 @@ struct MotionSettings: Codable {
         case enableBreathing, breathingIntensity, breathingSpeed
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
         case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation
-        case hairClusters, vfxFog, vfxLeaves, vfxSunClouds, vfxFlash, vfxSnow, vfxRain, vfxIntensity
+        case hairClusters
+        case vfxFog, vfxFogIntensity
+        case vfxLeaves, vfxLeavesIntensity
+        case vfxSunClouds, vfxSunCloudsIntensity
+        case vfxFlash, vfxFlashIntensity
+        case vfxSnow, vfxSnowIntensity
+        case vfxRain, vfxRainIntensity
+        case vfxIntensity
         case exportDuration
     }
 
@@ -298,13 +310,19 @@ struct MotionSettings: Codable {
             ]
         }
 
+        let legacyInt = try c.decodeIfPresent(Float.self, forKey: .vfxIntensity) ?? 0.85
         vfxFog = try c.decodeIfPresent(Bool.self, forKey: .vfxFog) ?? false
+        vfxFogIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFogIntensity) ?? 0.95
         vfxLeaves = try c.decodeIfPresent(Bool.self, forKey: .vfxLeaves) ?? false
+        vfxLeavesIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxLeavesIntensity) ?? legacyInt
         vfxSunClouds = try c.decodeIfPresent(Bool.self, forKey: .vfxSunClouds) ?? false
+        vfxSunCloudsIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSunCloudsIntensity) ?? legacyInt
         vfxFlash = try c.decodeIfPresent(Bool.self, forKey: .vfxFlash) ?? false
+        vfxFlashIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFlashIntensity) ?? legacyInt
         vfxSnow = try c.decodeIfPresent(Bool.self, forKey: .vfxSnow) ?? false
+        vfxSnowIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxSnowIntensity) ?? legacyInt
         vfxRain = try c.decodeIfPresent(Bool.self, forKey: .vfxRain) ?? false
-        vfxIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxIntensity) ?? 0.85
+        vfxRainIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxRainIntensity) ?? legacyInt
         exportDuration = try c.decodeIfPresent(Double.self, forKey: .exportDuration) ?? 6.0
     }
 
@@ -332,12 +350,17 @@ struct MotionSettings: Codable {
         try c.encode(windDirection, forKey: .windDirection)
         try c.encode(hairClusters, forKey: .hairClusters)
         try c.encode(vfxFog, forKey: .vfxFog)
+        try c.encode(vfxFogIntensity, forKey: .vfxFogIntensity)
         try c.encode(vfxLeaves, forKey: .vfxLeaves)
+        try c.encode(vfxLeavesIntensity, forKey: .vfxLeavesIntensity)
         try c.encode(vfxSunClouds, forKey: .vfxSunClouds)
+        try c.encode(vfxSunCloudsIntensity, forKey: .vfxSunCloudsIntensity)
         try c.encode(vfxFlash, forKey: .vfxFlash)
+        try c.encode(vfxFlashIntensity, forKey: .vfxFlashIntensity)
         try c.encode(vfxSnow, forKey: .vfxSnow)
+        try c.encode(vfxSnowIntensity, forKey: .vfxSnowIntensity)
         try c.encode(vfxRain, forKey: .vfxRain)
-        try c.encode(vfxIntensity, forKey: .vfxIntensity)
+        try c.encode(vfxRainIntensity, forKey: .vfxRainIntensity)
         try c.encode(exportDuration, forKey: .exportDuration)
     }
 }
@@ -457,9 +480,8 @@ struct MotionFrameUniforms {
     var windDir: Float
     var vfxTime: Float
     var hairColor: SIMD4<Float>
-    var vfxFlags: SIMD4<Float>  // x: fog, y: sunClouds, z: flash, w: snow
-    var vfxExtra: SIMD2<Float>  // x: rain, y: vfxIntensity
-    var padding: SIMD2<Float> = .zero
+    var vfxFlags: SIMD4<Float>  // x: fogInt, y: sunInt, z: flashInt, w: snowInt (0 = tắt)
+    var vfxExtra: SIMD4<Float>  // x: rainInt, y: leavesInt, z: 0, w: 0
 }
 
 // MARK: - Metal Shader Source (Pass 1: Warp + Blink/Smile/Breath, Pass 2: Instanced 200 Hair Strands)
@@ -517,9 +539,8 @@ struct MotionFrameUniforms {
     float windDir;
     float vfxTime;
     float4 hairColor;
-    float4 vfxFlags; // x: fog, y: sunClouds, z: flash, w: snow
-    float2 vfxExtra; // x: rain, y: vfxIntensity
-    float2 padding;
+    float4 vfxFlags; // x: fogInt, y: sunInt, z: flashInt, w: snowInt
+    float4 vfxExtra; // x: rainInt, y: leavesInt
 };
 
 struct VertexOut {
@@ -730,11 +751,10 @@ fragment float4 motionFragmentShader(
     float4 baseCol = sourceTexture.sample(texSampler, clamp(sampleUV, float2(0.001), float2(0.999)));
     float3 rgb = baseCol.rgb;
     float vt = uniforms.vfxTime;
-    float vInt = uniforms.vfxExtra.y;
 
     // 4. VFX: Nắng chiếu xuống khi mây bay qua & hết nắng lặp lại
-    if (uniforms.vfxFlags.y > 0.5) {
-        // Chu kỳ mây bay qua ~7 giây: lúc quang mây tia nắng chiếu xuống rực rỡ, lúc mây che nắng tắt dịu
+    if (uniforms.vfxFlags.y > 0.001) {
+        float sunInt = uniforms.vfxFlags.y;
         float cloudCycle = sin(vt * 0.9 - uv.x * 1.4) * 0.5 + 0.5;
         float sunOpen = smoothstep(0.25, 0.80, cloudCycle);
         float2 sunOrigin = float2(0.18, -0.08);
@@ -743,25 +763,42 @@ fragment float4 motionFragmentShader(
         float rays = pow(0.5 + 0.5 * sin(rayAng * 14.0 + vt * 0.5), 2.5) * 0.65
                    + pow(0.5 + 0.5 * cos(rayAng * 23.0 - vt * 0.3), 3.0) * 0.35;
         float distFade = (1.0 - smoothstep(0.15, 1.15, length(toSun))) * (1.0 - smoothstep(0.55, 1.0, uv.y));
-        float3 sunGlow = float3(1.0, 0.90, 0.68) * (rays * distFade * sunOpen * 0.42 * vInt);
-        // Khi mây che -> hơi dịu ánh sáng nhẹ để thấy rõ hiệu ứng hết nắng -> có nắng lặp lại
+        float3 sunGlow = float3(1.0, 0.90, 0.68) * (rays * distFade * sunOpen * 0.42 * sunInt);
         float cloudShade = mix(0.86, 1.06, sunOpen);
         rgb = clamp(rgb * cloudShade + sunGlow, 0.0, 1.0);
     }
 
-    // 5. VFX: Khói sương mù dịch chuyển (FBM mist)
-    if (uniforms.vfxFlags.x > 0.5) {
-        float2 mistUV = float2(uv.x * 3.2 - vt * 0.22, uv.y * 2.4 + sin(vt * 0.35) * 0.12);
-        float n1 = fbmNoise(mistUV);
-        float n2 = fbmNoise(mistUV * 1.8 + float2(vt * 0.16, -vt * 0.08));
-        float mist = smoothstep(0.32, 0.85, n1 * 0.65 + n2 * 0.35);
-        float heightMask = smoothstep(0.15, 0.95, uv.y) * 0.85 + 0.15;
-        float fogAlpha = clamp(mist * heightMask * 0.52 * vInt, 0.0, 0.68);
-        rgb = mix(rgb, float3(0.88, 0.92, 0.96), fogAlpha);
+    // 5. VFX: Khói sương mù sân khấu cuộn dày đặc mờ ảo (Domain-Warped Stage Dry-Ice Smoke)
+    if (uniforms.vfxFlags.x > 0.001) {
+        float fogInt = uniforms.vfxFlags.x;
+        float2 stUV = float2(uv.x * aspect, uv.y);
+
+        // Lớp biến dạng xoáy cuộn như máy phun khói sân khấu
+        float2 warp = float2(
+            fbmNoise(stUV * 2.2 + float2(vt * 0.20, -vt * 0.14)),
+            fbmNoise(stUV * 2.2 + float2(-vt * 0.18, vt * 0.12) + float2(5.2, 1.3))
+        );
+
+        // Luồng khói dày cuộn từ 2 bên và từ dưới sân khấu bốc lên
+        float plumeA = fbmNoise(stUV * 2.6 + warp * 1.45 + float2(-vt * 0.28, vt * 0.16));
+        float plumeB = fbmNoise(stUV * 4.2 - warp * 1.10 + float2(vt * 0.24, vt * 0.20));
+        float billow = smoothstep(0.24, 0.84, plumeA * 0.62 + plumeB * 0.38);
+
+        // Dày đặc ở nửa dưới & 2 bên sân khấu, lan mờ ảo lên phía trên
+        float stageBase = smoothstep(0.12, 0.88, uv.y);
+        float sideJet = smoothstep(0.15, 0.55, abs(uv.x - 0.5)) * 0.35;
+        float density = clamp((stageBase * 0.85 + sideJet + 0.18) * billow * fogInt, 0.0, 0.90);
+
+        // Ánh khói sân khấu trắng xanh mờ ảo kèm viền sáng bồng bềnh
+        float3 smokeBright = float3(0.95, 0.97, 1.0);
+        float3 smokeShadow = float3(0.72, 0.79, 0.88);
+        float3 smokeCol = mix(smokeShadow, smokeBright, smoothstep(0.35, 0.85, plumeA));
+        rgb = mix(rgb, smokeCol, density);
     }
 
-    // 6. VFX: Mưa rơi (nhiều lớp hạt mưa xiên tốc độ cao)
-    if (uniforms.vfxExtra.x > 0.5) {
+    // 6. VFX: Mưa rơi
+    if (uniforms.vfxExtra.x > 0.001) {
+        float rainInt = uniforms.vfxExtra.x;
         float rainSum = 0.0;
         for (int layer = 0; layer < 2; layer++) {
             float scale = (layer == 0) ? 28.0 : 46.0;
@@ -779,11 +816,12 @@ fragment float4 motionFragmentShader(
                 rainSum += streak * ((layer == 0) ? 0.55 : 0.32);
             }
         }
-        rgb = clamp(rgb + float3(0.78, 0.88, 1.0) * (rainSum * vInt * 0.65), 0.0, 1.0);
+        rgb = clamp(rgb + float3(0.78, 0.88, 1.0) * (rainSum * rainInt * 0.65), 0.0, 1.0);
     }
 
-    // 7. VFX: Tuyết rơi (nhiều tầng bông tuyết mềm bay lất phất)
-    if (uniforms.vfxFlags.w > 0.5) {
+    // 7. VFX: Tuyết rơi
+    if (uniforms.vfxFlags.w > 0.001) {
+        float snowInt = uniforms.vfxFlags.w;
         float snowSum = 0.0;
         for (int layer = 0; layer < 3; layer++) {
             float scale = (layer == 0) ? 9.0 : ((layer == 1) ? 16.0 : 25.0);
@@ -802,11 +840,12 @@ fragment float4 motionFragmentShader(
                 snowSum += flake * ((layer == 0) ? 0.85 : 0.60);
             }
         }
-        rgb = clamp(rgb + float3(0.95, 0.97, 1.0) * (snowSum * vInt * 0.85), 0.0, 1.0);
+        rgb = clamp(rgb + float3(0.95, 0.97, 1.0) * (snowSum * snowInt * 0.85), 0.0, 1.0);
     }
 
     // 8. VFX: Phóng viên chụp hình nhá đèn flash liên tục từ nhiều góc
-    if (uniforms.vfxFlags.z > 0.5) {
+    if (uniforms.vfxFlags.z > 0.001) {
+        float flashInt = uniforms.vfxFlags.z;
         float flashGlow = 0.0;
         for (int k = 0; k < 3; k++) {
             float period = (k == 0) ? 1.75 : ((k == 1) ? 2.35 : 3.10);
@@ -817,13 +856,12 @@ fragment float4 motionFragmentShader(
                 float2 df = float2((uv.x - fPos.x) * aspect, uv.y - fPos.y);
                 float d = length(df);
                 float core = exp(-d * 5.2);
-                // Tia sao chớp ống kính
                 float star = exp(-abs(df.x) * 32.0) * exp(-abs(df.y) * 4.5)
                            + exp(-abs(df.y) * 32.0) * exp(-abs(df.x) * 4.5);
                 flashGlow += pulse * (0.24 + core * 0.95 + star * 0.45);
             }
         }
-        rgb = clamp(rgb + float3(0.92, 0.96, 1.0) * (flashGlow * vInt), 0.0, 1.0);
+        rgb = clamp(rgb + float3(0.92, 0.96, 1.0) * (flashGlow * flashInt), 0.0, 1.0);
     }
 
     return float4(rgb, baseCol.a);
@@ -1691,14 +1729,16 @@ final class PhotoMotionEngine: ObservableObject {
             vfxTime: time,
             hairColor: blackHairColor,
             vfxFlags: SIMD4<Float>(
-                settings.vfxFog ? 1.0 : 0.0,
-                settings.vfxSunClouds ? 1.0 : 0.0,
-                settings.vfxFlash ? 1.0 : 0.0,
-                settings.vfxSnow ? 1.0 : 0.0
+                settings.vfxFog ? settings.vfxFogIntensity : 0.0,
+                settings.vfxSunClouds ? settings.vfxSunCloudsIntensity : 0.0,
+                settings.vfxFlash ? settings.vfxFlashIntensity : 0.0,
+                settings.vfxSnow ? settings.vfxSnowIntensity : 0.0
             ),
-            vfxExtra: SIMD2<Float>(
-                settings.vfxRain ? 1.0 : 0.0,
-                settings.vfxIntensity
+            vfxExtra: SIMD4<Float>(
+                settings.vfxRain ? settings.vfxRainIntensity : 0.0,
+                settings.vfxLeaves ? settings.vfxLeavesIntensity : 0.0,
+                0,
+                0
             )
         )
 
