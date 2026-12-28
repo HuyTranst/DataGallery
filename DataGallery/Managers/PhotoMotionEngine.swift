@@ -1296,8 +1296,8 @@ final class PhotoMotionEngine: ObservableObject {
         rebuildHairStrands()
     }
 
-    /// Tải ảnh đã giảm kích thước hợp lý (tối đa 1500px) bằng ImageIO để tiết kiệm RAM khi mở trong album >100 ảnh
-    static func loadOptimizedImage(from url: URL, maxDimension: CGFloat = 1500) -> UIImage {
+    /// Tải ảnh đã giảm kích thước hợp lý (tối đa 1500px) bằng ImageIO trên background thread để tiết kiệm RAM
+    nonisolated static func loadOptimizedImage(from url: URL, maxDimension: CGFloat = 1500) -> UIImage {
         let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
         if let src = CGImageSourceCreateWithURL(url as CFURL, opts as CFDictionary) {
             let thumbOpts: [CFString: Any] = [
