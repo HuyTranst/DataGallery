@@ -768,32 +768,41 @@ fragment float4 motionFragmentShader(
         rgb = clamp(rgb * cloudShade + sunGlow, 0.0, 1.0);
     }
 
-    // 5. VFX: Khói sương mù sân khấu cuộn dày đặc mờ ảo (Domain-Warped Stage Dry-Ice Smoke)
+    // 5. VFX: Practical Atmospheric Smoke (Khói sương mù điện ảnh: cuộn mây dày + sợi khói lụa + Screen blend)
     if (uniforms.vfxFlags.x > 0.001) {
         float fogInt = uniforms.vfxFlags.x;
         float2 stUV = float2(uv.x * aspect, uv.y);
 
-        // Lớp biến dạng xoáy cuộn như máy phun khói sân khấu
-        float2 warp = float2(
-            fbmNoise(stUV * 2.2 + float2(vt * 0.20, -vt * 0.14)),
-            fbmNoise(stUV * 2.2 + float2(-vt * 0.18, vt * 0.12) + float2(5.2, 1.3))
+        // Lớp 1: Domain-warp xoáy cuộn 2 tầng (tạo chuyển động khí động học giống khói thật)
+        float2 q = float2(
+            fbmNoise(stUV * 1.45 + float2(vt * 0.14, -vt * 0.09)),
+            fbmNoise(stUV * 1.45 + float2(-vt * 0.12, vt * 0.11) + float2(5.2, 1.3))
+        );
+        float2 r = float2(
+            fbmNoise(stUV * 2.15 + q * 1.65 + float2(1.7 - vt * 0.18, 9.2 + vt * 0.08)),
+            fbmNoise(stUV * 2.15 + q * 1.65 + float2(8.3 + vt * 0.15, 2.8 - vt * 0.10))
         );
 
-        // Luồng khói dày cuộn từ 2 bên và từ dưới sân khấu bốc lên
-        float plumeA = fbmNoise(stUV * 2.6 + warp * 1.45 + float2(-vt * 0.28, vt * 0.16));
-        float plumeB = fbmNoise(stUV * 4.2 - warp * 1.10 + float2(vt * 0.24, vt * 0.20));
-        float billow = smoothstep(0.24, 0.84, plumeA * 0.62 + plumeB * 0.38);
+        // Đám mây khói dày bồng bềnh trôi chậm
+        float denseClouds = fbmNoise(stUV * 1.85 + r * 1.55 + float2(-vt * 0.16, vt * 0.07));
+        // Sợi khói lụa mảnh (ridged turbulence) uốn lượn trong không gian
+        float ridgeRaw = fbmNoise(stUV * 3.40 - r * 1.80 + float2(vt * 0.22, -vt * 0.12));
+        float silkyWisps = pow(1.0 - abs(ridgeRaw * 2.0 - 1.0), 2.2);
 
-        // Dày đặc ở nửa dưới & 2 bên sân khấu, lan mờ ảo lên phía trên
-        float stageBase = smoothstep(0.12, 0.88, uv.y);
-        float sideJet = smoothstep(0.15, 0.55, abs(uv.x - 0.5)) * 0.35;
-        float density = clamp((stageBase * 0.85 + sideJet + 0.18) * billow * fogInt, 0.0, 0.90);
+        // Phân bố không gian: dày ở nửa dưới & hai bên, tan mờ tự nhiên lên cao
+        float verticalProfile = smoothstep(0.04, 0.78, uv.y) * 0.75 + 0.25;
+        float cloudCore = smoothstep(0.28, 0.86, denseClouds) * verticalProfile;
+        float wispLayer = silkyWisps * (0.45 + 0.55 * verticalProfile);
 
-        // Ánh khói sân khấu trắng xanh mờ ảo kèm viền sáng bồng bềnh
-        float3 smokeBright = float3(0.95, 0.97, 1.0);
-        float3 smokeShadow = float3(0.72, 0.79, 0.88);
-        float3 smokeCol = mix(smokeShadow, smokeBright, smoothstep(0.35, 0.85, plumeA));
-        rgb = mix(rgb, smokeCol, density);
+        float combinedSmoke = clamp((cloudCore * 0.78 + wispLayer * 0.52) * fogInt, 0.0, 1.0);
+
+        // Pha màu khói thực tế: lõi khói giữ chiều sâu mờ ảo + tán xạ ánh sáng kiểu Screen
+        float3 smokeTint = mix(float3(0.76, 0.82, 0.90), float3(0.96, 0.98, 1.0), smoothstep(0.25, 0.85, denseClouds + silkyWisps * 0.35));
+        float occlusionAlpha = clamp(cloudCore * 0.42 * fogInt, 0.0, 0.58);
+        rgb = mix(rgb, smokeTint * 0.82, occlusionAlpha);
+
+        float3 screenLight = smokeTint * clamp(combinedSmoke * 0.78, 0.0, 0.88);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - screenLight);
     }
 
     // 6. VFX: Mưa rơi
