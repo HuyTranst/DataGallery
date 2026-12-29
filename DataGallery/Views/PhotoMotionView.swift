@@ -1798,6 +1798,11 @@ struct SavedPhotoMotionPlayerView: View {
                 engine = nil
                 musicPlayer.stop()
                 voicePlayer.stop()
+                if fallbackImage == nil {
+                    fallbackImage = await Task.detached(priority: .utility) {
+                        PhotoMotionEngine.loadOptimizedImage(from: url, maxDimension: 1500)
+                    }.value
+                }
             }
         }
         .onDisappear {
