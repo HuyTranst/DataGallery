@@ -249,7 +249,6 @@ private enum ActiveCanvasDrag {
     case resizeBreathingCorner(center: CGPoint)
     case moveConfettiCannon(UUID, startAnchor: CGPoint, startLocation: CGPoint)
     case rotateConfettiCannon(UUID, anchorView: CGPoint)
-    case paintHeadMask
 }
 
 /// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
@@ -273,9 +272,6 @@ struct PhotoMotionView: View {
     @State private var showOverlay: Bool = true
     @State private var isFreehandMode: Bool = false
     @State private var isFreehandBreathingMode: Bool = false
-    @State private var isEditingHeadMask: Bool = false
-    @State private var headMaskBrushAdd: Bool = true
-    @State private var headMaskBrushSize: CGFloat = 0.06
     @State private var isPokeMode: Bool = false
     @State private var isCalibratingEyes: Bool = false
     @State private var eyeZoomAnchor: CGPoint = CGPoint(x: 0.5, y: 0.32)
@@ -315,14 +311,6 @@ struct PhotoMotionView: View {
                         MotionMetalCanvas(engine: engine)
                             .frame(width: imageRect.width, height: imageRect.height)
                             .position(x: imageRect.midX, y: imageRect.midY)
-
-                        if isEditingHeadMask, let maskImg = engine.headMaskOverlayImage {
-                            Image(uiImage: maskImg)
-                                .resizable()
-                                .frame(width: imageRect.width, height: imageRect.height)
-                                .position(x: imageRect.midX, y: imageRect.midY)
-                                .allowsHitTesting(false)
-                        }
 
                         if isCalibratingEyes {
                             eyeCalibrationOverlay(in: imageRect)
@@ -368,8 +356,6 @@ struct PhotoMotionView: View {
                     .overlay(alignment: .top) {
                         if isCalibratingEyes {
                             eyeCalibrationBanner
-                        } else if isEditingHeadMask {
-                            headMaskBanner
                         }
                     }
                 }
@@ -441,30 +427,6 @@ struct PhotoMotionView: View {
     }
 
     // MARK: - Top Bar
-
-    private var headMaskBanner: some View {
-        HStack(spacing: 8) {
-            Text(headMaskBrushAdd ? "Tô vùng Đầu & Tóc (Xanh = giữ lại)" : "Tẩy bớt vùng nền bị dính")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.white)
-            Spacer()
-            Button("Xong") {
-                isEditingHeadMask = false
-            }
-            .font(.caption.weight(.bold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.cyan)
-            .foregroundColor(.black)
-            .clipShape(Capsule())
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color.black.opacity(0.75))
-        .clipShape(Capsule())
-        .padding(.top, 8)
-        .padding(.horizontal, 12)
-    }
 
     private var topBar: some View {
         HStack(spacing: 10) {
@@ -898,11 +860,6 @@ struct PhotoMotionView: View {
                         return
                     }
 
-                    if isEditingHeadMask {
-                        activeDrag = .paintHeadMask
-                        engine.paintHeadMask(at: normPt, radiusNorm: headMaskBrushSize, add: headMaskBrushAdd, commit: false)
-                        return
-                    }
                     if isFreehandMode {
                         activeDrag = .drawFreehand
                         drawingPoints = [normPt]
@@ -1142,21 +1099,10 @@ struct PhotoMotionView: View {
                     guard let idx = engine.settings.confettiCannons.firstIndex(where: { $0.id == id }) else { return }
                     let ang = Float(atan2(val.location.y - anchorView.y, val.location.x - anchorView.x))
                     engine.settings.confettiCannons[idx].angle = ang
-                case .paintHeadMask:
-                    engine.paintHeadMask(at: normPt, radiusNorm: headMaskBrushSize, add: headMaskBrushAdd, commit: false)
                 }
             }
-            .onEnded { val in
-                if case .paintHeadMask = activeDrag {
-                    let endNorm = viewPointToImageNorm(
-                        val.location,
-                        imageRect: rect,
-                        zoomScale: zoomScale,
-                        anchorPoint: anchorPoint,
-                        panOffset: panOffset
-                    )
-                    engine.paintHeadMask(at: endNorm, radiusNorm: headMaskBrushSize, add: headMaskBrushAdd, commit: true)
-                } else if case .drawFreehand = activeDrag {
+            .onEnded { _ in
+                if case .drawFreehand = activeDrag {
                     if drawingPoints.count >= 5 {
                         engine.addFreehandRegion(points: drawingPoints)
                     }
@@ -1355,8 +1301,7 @@ struct PhotoMotionView: View {
             VStack(spacing: 9) {
                 faceHeaderSection
                 faceBlinkSmileBreathSection
-                faceHeadTurnSection
-                faceLipSyncSection
+                faceHeadAndLipSection
                 faceHairSection
             }
         }
@@ -1546,7 +1491,7 @@ struct PhotoMotionView: View {
     }
 
     @ViewBuilder
-    private var faceHeadTurnSection: some View {
+    private var faceHeadAndLipSection: some View {
         Divider().background(Color.white.opacity(0.2))
 
         Toggle("Xoay đầu nhẹ theo chu kỳ", isOn: $engine.settings.enableHeadTurn)
@@ -1572,57 +1517,8 @@ struct PhotoMotionView: View {
                 range: 0.3...2.0,
                 label: String(format: "%.1fx", engine.settings.headTurnSpeed)
             )
-            HStack(spacing: 8) {
-                Button {
-                    isFreehandMode = false
-                    isFreehandBreathingMode = false
-                    isPokeMode = false
-                    isCalibratingEyes = false
-                    isEditingHeadMask.toggle()
-                } label: {
-                    Label(isEditingHeadMask ? "Đang sửa viền" : "Sửa viền Đầu & Tóc", systemImage: "paintbrush.pointed.fill")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(isEditingHeadMask ? Color.cyan : Color.white.opacity(0.16))
-                        .foregroundColor(isEditingHeadMask ? .black : .cyan)
-                        .clipShape(Capsule())
-                }
-
-                Button {
-                    engine.generateAutoHeadMask(force: true)
-                } label: {
-                    Label("Tự nhận dạng lại", systemImage: "person.crop.circle.badge.checkmark")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.16))
-                        .foregroundColor(.white)
-                        .clipShape(Capsule())
-                }
-                Spacer()
-            }
-            if isEditingHeadMask {
-                Picker("Chế độ cọ", selection: $headMaskBrushAdd) {
-                    Text("Tô thêm Đầu/Tóc (+)").tag(true)
-                    Text("Tẩy bớt Nền (-)").tag(false)
-                }
-                .pickerStyle(.segmented)
-                sliderRow(
-                    title: "Cỡ cọ",
-                    value: Binding(
-                        get: { Float(headMaskBrushSize) },
-                        set: { headMaskBrushSize = CGFloat($0) }
-                    ),
-                    range: 0.02...0.16,
-                    label: "\(Int(headMaskBrushSize * 100))%"
-                )
-            }
         }
-    }
 
-    @ViewBuilder
-    private var faceLipSyncSection: some View {
         Divider().background(Color.white.opacity(0.2))
 
         Toggle("Nhép miệng theo giọng nói (TTS)", isOn: $engine.settings.enableLipSync)

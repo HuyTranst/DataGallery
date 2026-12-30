@@ -1,6 +1,5 @@
 import Foundation
 import UIKit
-import CoreImage
 import CoreMotion
 import Vision
 import Metal
@@ -301,12 +300,11 @@ struct MotionSettings: Codable {
     var breathingFreehandPoints: [CGPoint] = []
     var breathingPolarRadii: [Float] = []
 
-    // Xoay đầu nhẹ qua trái/phải theo chu kỳ (chỉ dịch chuyển đầu & tóc theo mask, không kéo nền)
+    // Xoay đầu nhẹ qua trái/phải theo chu kỳ
     var enableHeadTurn: Bool = false
     var headTurnDirection: Int = 0   // 0: Trái & Phải, 1: Qua Trái, 2: Qua Phải
     var headTurnAngle: Float = 0.45  // 0.15 ... 1.0
     var headTurnSpeed: Float = 0.9   // 0.3 ... 2.0
-    var headMaskPNGData: Data? = nil
 
     // Nhép miệng theo file giọng nói TTS
     var enableLipSync: Bool = false
@@ -354,7 +352,7 @@ struct MotionSettings: Codable {
         case enableSmile, smileIntensity, smileInterval
         case enableBreathing, breathingIntensity, breathingSpeed, breathingCenter, breathingSize
         case breathingDeleted, breathingFreehandPoints, breathingPolarRadii
-        case enableHeadTurn, headTurnDirection, headTurnAngle, headTurnSpeed, headMaskPNGData
+        case enableHeadTurn, headTurnDirection, headTurnAngle, headTurnSpeed
         case enableLipSync, lipSyncIntensity, voiceFilename
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
         case leftHairAnchor, rightHairAnchor, leftHairRotation, rightHairRotation
@@ -398,7 +396,6 @@ struct MotionSettings: Codable {
         headTurnDirection = try c.decodeIfPresent(Int.self, forKey: .headTurnDirection) ?? 0
         headTurnAngle = try c.decodeIfPresent(Float.self, forKey: .headTurnAngle) ?? 0.45
         headTurnSpeed = try c.decodeIfPresent(Float.self, forKey: .headTurnSpeed) ?? 0.9
-        headMaskPNGData = try c.decodeIfPresent(Data.self, forKey: .headMaskPNGData)
         enableLipSync = try c.decodeIfPresent(Bool.self, forKey: .enableLipSync) ?? false
         lipSyncIntensity = try c.decodeIfPresent(Float.self, forKey: .lipSyncIntensity) ?? 1.0
         voiceFilename = try c.decodeIfPresent(String.self, forKey: .voiceFilename)
@@ -471,7 +468,6 @@ struct MotionSettings: Codable {
         try c.encode(headTurnDirection, forKey: .headTurnDirection)
         try c.encode(headTurnAngle, forKey: .headTurnAngle)
         try c.encode(headTurnSpeed, forKey: .headTurnSpeed)
-        try c.encodeIfPresent(headMaskPNGData, forKey: .headMaskPNGData)
         try c.encode(enableLipSync, forKey: .enableLipSync)
         try c.encode(lipSyncIntensity, forKey: .lipSyncIntensity)
         try c.encodeIfPresent(voiceFilename, forKey: .voiceFilename)
@@ -821,7 +817,6 @@ inline float fbmNoise(float2 p) {
 fragment float4 motionFragmentShader(
     VertexOut in [[stage_in]],
     texture2d<float> sourceTexture [[texture(0)]],
-    texture2d<float> headMaskTexture [[texture(1)]],
     constant MotionFrameUniforms &uniforms [[buffer(0)]],
     constant MotionRegionGPU *regions [[buffer(1)]],
     constant float *polarTable [[buffer(2)]],
@@ -890,36 +885,29 @@ fragment float4 motionFragmentShader(
         }
     }
 
-    // 2b. Tách lớp Đầu & Tóc theo headMaskTexture để nghiêng đầu KHÔNG kéo nền
-    bool hasHeadTurn = false;
-    float2 headRotUV = sampleUV;
-    float headAlpha = 0.0;
-    float2 headPivot = float2(0.5, 0.35);
-    float headTurnVal = 0.0;
-    if (uniforms.faceCount > 0 && abs(faces[0].headTurnAmount) > 0.0005) {
-        FaceMotionGPU f0 = faces[0];
-        hasHeadTurn = true;
-        headTurnVal = f0.headTurnAmount;
-        float eyeSpan = max(0.06, length(f0.leftEyeCenter - f0.rightEyeCenter));
-        headPivot = float2(
-            (f0.leftEyeCenter.x + f0.rightEyeCenter.x) * 0.5,
-            min(0.95, f0.mouthCenter.y + eyeSpan * 0.72)
-        );
-        // Xoay quanh khớp cổ & hơi nghiêng nhẹ
-        float2 d = sampleUV - headPivot;
-        d.x *= aspect;
-        float2 rotated = rotate2D(d, -headTurnVal);
-        rotated.x -= headTurnVal * 0.042;
-        rotated.x /= aspect;
-        headRotUV = headPivot + rotated;
-
-        float mRot = headMaskTexture.sample(texSampler, clamp(headRotUV, float2(0.001), float2(0.999))).r;
-        headAlpha = smoothstep(0.14, 0.76, mRot);
+    // 2b. Xoay đầu nhẹ qua trái / phải rồi trở lại vị trí cũ theo chu kỳ
+    for (int f = 0; f < uniforms.faceCount; f++) {
+        FaceMotionGPU face = faces[f];
+        if (abs(face.headTurnAmount) > 0.0005) {
+            float2 headCenter = (face.leftEyeCenter + face.rightEyeCenter) * 0.35 + face.mouthCenter * 0.30;
+            float eyeSpan = length(face.leftEyeCenter - face.rightEyeCenter);
+            float headRad = max(0.14, eyeSpan * 2.65);
+            float2 d = sampleUV - headCenter;
+            d.x *= aspect;
+            float r = length(d) / headRad;
+            if (r < 1.0) {
+                float w = pow(1.0 - r * r, 1.8);
+                float ang = face.headTurnAmount * w;
+                float2 rotated = rotate2D(d, -ang);
+                // Thêm chút dịch chuyển ngang tạo cảm giác góc nghiêng 3D tự nhiên
+                rotated.x -= face.headTurnAmount * 0.09 * w;
+                rotated.x /= aspect;
+                sampleUV = headCenter + rotated;
+            }
+        }
     }
 
     // 3. Chớp mắt (loại bỏ hoàn toàn đốm đen chân mày) & Mỉm cười lặp nhẹ & Nhép miệng TTS
-    // Áp dụng lên headRotUV (nếu đang nghiêng đầu) và sampleUV (nếu không nghiêng đầu)
-    float2 faceWorkUV = hasHeadTurn ? headRotUV : sampleUV;
     for (int f = 0; f < uniforms.faceCount; f++) {
         FaceMotionGPU face = faces[f];
 
@@ -933,7 +921,7 @@ fragment float4 motionFragmentShader(
                 float ry = max(0.009, eSize.y * 1.25);
 
                 // Dịch tâm vùng kéo hơi xuống dưới để tuyệt đối không kéo chân mày
-                float2 d = faceWorkUV - eCenter;
+                float2 d = sampleUV - eCenter;
                 d.x *= aspect;
                 float2 local = rotate2D(d, -eAngle);
                 local.y -= ry * 0.08;
@@ -953,13 +941,13 @@ fragment float4 motionFragmentShader(
                     float2 localShift = float2(0.0, pull * falloff);
                     float2 worldShift = rotate2D(localShift, eAngle);
                     worldShift.x /= aspect;
-                    faceWorkUV -= worldShift;
+                    sampleUV -= worldShift;
                 }
             }
         }
 
         if (face.smileAmount > 0.005) {
-            float2 d = faceWorkUV - face.mouthCenter;
+            float2 d = sampleUV - face.mouthCenter;
             d.x *= aspect;
             float2 local = rotate2D(d, -face.mouthAngle);
 
@@ -979,12 +967,12 @@ fragment float4 motionFragmentShader(
                 float2 localShift = float2(widenX, liftY);
                 float2 worldShift = rotate2D(localShift, face.mouthAngle);
                 worldShift.x /= aspect;
-                faceWorkUV -= worldShift;
+                sampleUV -= worldShift;
             }
         }
 
         if (face.mouthOpenAmount > 0.005) {
-            float2 d = faceWorkUV - face.mouthCenter;
+            float2 d = sampleUV - face.mouthCenter;
             d.x *= aspect;
             float2 local = rotate2D(d, -face.mouthAngle);
 
@@ -1005,36 +993,12 @@ fragment float4 motionFragmentShader(
                 float2 localShift = float2(0.0, jawPull);
                 float2 worldShift = rotate2D(localShift, face.mouthAngle);
                 worldShift.x /= aspect;
-                faceWorkUV -= worldShift;
+                sampleUV -= worldShift;
             }
         }
     }
 
-    float4 baseCol;
-    if (hasHeadTurn) {
-        // Lớp nền giữ nguyên không bị kéo méo; nếu lộ phần viền cũ do đầu nghiêng đi -> lấy màu nền sạch kế bên
-        float mOrig = headMaskTexture.sample(texSampler, clamp(sampleUV, float2(0.001), float2(0.999))).r;
-        float2 bgUV = sampleUV;
-        if (mOrig > 0.25 && headAlpha < 0.90) {
-            float2 outDir = sampleUV - headPivot;
-            float len = max(0.001, length(outDir));
-            outDir /= len;
-            for (int step = 1; step <= 4; step++) {
-                float2 cand = clamp(sampleUV + outDir * (0.012 * float(step)), float2(0.001), float2(0.999));
-                float cm = headMaskTexture.sample(texSampler, cand).r;
-                if (cm < 0.20) {
-                    bgUV = cand;
-                    break;
-                }
-                bgUV = cand;
-            }
-        }
-        float4 bgCol = sourceTexture.sample(texSampler, clamp(bgUV, float2(0.001), float2(0.999)));
-        float4 headCol = sourceTexture.sample(texSampler, clamp(faceWorkUV, float2(0.001), float2(0.999)));
-        baseCol = mix(bgCol, headCol, headAlpha);
-    } else {
-        baseCol = sourceTexture.sample(texSampler, clamp(faceWorkUV, float2(0.001), float2(0.999)));
-    }
+    float4 baseCol = sourceTexture.sample(texSampler, clamp(sampleUV, float2(0.001), float2(0.999)));
     float3 rgb = baseCol.rgb;
     float vt = uniforms.vfxTime;
 
@@ -1605,7 +1569,6 @@ final class PhotoMotionEngine: ObservableObject {
     @Published var isPlaying: Bool = true
     @Published var isDetectingFaces: Bool = false
     @Published var hasSavedPreset: Bool = false
-    @Published var headMaskOverlayImage: UIImage?
     @Published private(set) var voiceEnvelope: [Float] = []
     @Published private(set) var voiceDuration: Double = 0
     /// Thời gian phát thực tế từ trình phát giọng nói (để đồng bộ nhép miệng chính xác)
@@ -1635,10 +1598,6 @@ final class PhotoMotionEngine: ObservableObject {
     private var smokePipelineState: MTLRenderPipelineState?
     private var confettiPipelineState: MTLRenderPipelineState?
     private var sourceTexture: MTLTexture?
-    private var headMaskTexture: MTLTexture?
-    private var headMaskWidth: Int = 0
-    private var headMaskHeight: Int = 0
-    private var headMaskBytes: [UInt8] = []
     private var polarBuffer: MTLBuffer?
     private var strandBuffer: MTLBuffer?
 
@@ -1669,7 +1628,6 @@ final class PhotoMotionEngine: ObservableObject {
         }
         rebuildHairStrands()
         reloadVoiceEnvelopeIfNeeded()
-        loadOrBuildHeadMask()
     }
 
     /// Tải ảnh đã giảm kích thước hợp lý (tối đa 1500px) bằng ImageIO trên background thread để tiết kiệm RAM
@@ -1704,290 +1662,6 @@ final class PhotoMotionEngine: ObservableObject {
         polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 17 * 360, options: .storageModeShared)
         strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 1400, options: .storageModeShared)
         sourceTexture = Self.makeBGRA8Texture(device: device, image: sourceImage)
-        ensureFallbackHeadMaskTexture()
-    }
-
-    private func ensureFallbackHeadMaskTexture() {
-        guard let device, headMaskTexture == nil else { return }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 2, height: 2, mipmapped: false)
-        desc.usage = [.shaderRead]
-        guard let tex = device.makeTexture(descriptor: desc) else { return }
-        var zeros: [UInt8] = [0, 0, 0, 0]
-        tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: &zeros, bytesPerRow: 2)
-        headMaskTexture = tex
-    }
-
-    func loadOrBuildHeadMask() {
-        if let pngData = settings.headMaskPNGData,
-           let ui = UIImage(data: pngData),
-           let cg = ui.cgImage {
-            let w = cg.width
-            let h = cg.height
-            if w > 0, h > 0,
-               let ctx = CGContext(
-                   data: nil,
-                   width: w,
-                   height: h,
-                   bitsPerComponent: 8,
-                   bytesPerRow: w,
-                   space: CGColorSpaceCreateDeviceGray(),
-                   bitmapInfo: CGImageAlphaInfo.none.rawValue
-               ) {
-                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-                if let ptr = ctx.data {
-                    let bpr = ctx.bytesPerRow
-                    let src = ptr.assumingMemoryBound(to: UInt8.self)
-                    var bytes = [UInt8](repeating: 0, count: w * h)
-                    for row in 0..<h {
-                        memcpy(&bytes[row * w], src.advanced(by: row * bpr), w)
-                    }
-                    headMaskWidth = w
-                    headMaskHeight = h
-                    headMaskBytes = bytes
-                    uploadHeadMaskTexture()
-                    refreshHeadMaskOverlayImage()
-                    return
-                }
-            }
-        }
-        generateAutoHeadMask(force: false)
-    }
-
-    func generateAutoHeadMask(force: Bool = true) {
-        if !force && !headMaskBytes.isEmpty && settings.headMaskPNGData != nil {
-            return
-        }
-        guard let cgImage = sourceImage.cgImage else { return }
-        let faceBox = faces.first?.faceBox ?? CGRect(x: 0.30, y: 0.16, width: 0.40, height: 0.34)
-        let aspect = max(0.3, imageSize.height / max(1, imageSize.width))
-        let targetW = 280
-        let targetH = max(64, Int((CGFloat(targetW) * aspect).rounded()))
-
-        Task.detached(priority: .userInitiated) {
-            let bytes = Self.computeAutoHeadHairMask(cgImage: cgImage, width: targetW, height: targetH, faceBox: faceBox)
-            await MainActor.run {
-                self.headMaskWidth = targetW
-                self.headMaskHeight = targetH
-                self.headMaskBytes = bytes
-                self.uploadHeadMaskTexture()
-                self.commitHeadMaskToSettings()
-            }
-        }
-    }
-
-    nonisolated private static func computeAutoHeadHairMask(
-        cgImage: CGImage,
-        width: Int,
-        height: Int,
-        faceBox: CGRect
-    ) -> [UInt8] {
-        var personBytes = [UInt8](repeating: 255, count: width * height)
-        var hasVisionPerson = false
-
-        let req = VNGeneratePersonSegmentationRequest()
-        req.qualityLevel = .accurate
-        req.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
-        if (try? handler.perform([req])) != nil,
-           let pb = req.results?.first?.pixelBuffer {
-            let ci = CIImage(cvPixelBuffer: pb)
-            let sx = CGFloat(width) / max(1, ci.extent.width)
-            let sy = CGFloat(height) / max(1, ci.extent.height)
-            let scaled = ci.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-            let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
-            if let maskCG = ciCtx.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: width, height: height)),
-               let gCtx = CGContext(
-                   data: nil,
-                   width: width,
-                   height: height,
-                   bitsPerComponent: 8,
-                   bytesPerRow: width,
-                   space: CGColorSpaceCreateDeviceGray(),
-                   bitmapInfo: CGImageAlphaInfo.none.rawValue
-               ) {
-                gCtx.draw(maskCG, in: CGRect(x: 0, y: 0, width: width, height: height))
-                if let ptr = gCtx.data {
-                    let bpr = gCtx.bytesPerRow
-                    let src = ptr.assumingMemoryBound(to: UInt8.self)
-                    for row in 0..<height {
-                        memcpy(&personBytes[row * width], src.advanced(by: row * bpr), width)
-                    }
-                    hasVisionPerson = true
-                }
-            }
-        }
-
-        // Giới hạn vùng Đầu + Tóc (bao phủ rộng phía trên & 2 bên tóc, mờ dần ở cổ/vai)
-        let cx = Float(faceBox.midX)
-        let cy = Float(faceBox.midY - faceBox.height * 0.14)
-        let rx = Float(max(0.24, faceBox.width * 1.45))
-        let topReach = max(Float(0.26), cy + Float(faceBox.height) * 0.25)
-        let neckY = Float(min(0.92, faceBox.maxY + faceBox.height * 0.22))
-
-        var out = [UInt8](repeating: 0, count: width * height)
-        for y in 0..<height {
-            let ny = (Float(y) + 0.5) / Float(height)
-            // Cho phép cắt mềm tại cổ/vai để đầu nối liền với cổ
-            let neckFade: Float
-            if ny <= neckY - 0.08 {
-                neckFade = 1.0
-            } else if ny >= neckY + 0.06 {
-                neckFade = 0.0
-            } else {
-                let t = (ny - (neckY - 0.08)) / 0.14
-                neckFade = 1.0 - (t * t * (3.0 - 2.0 * t))
-            }
-            for x in 0..<width {
-                let nx = (Float(x) + 0.5) / Float(width)
-                let dx = (nx - cx) / rx
-                let dy = (ny - cy) / topReach
-                let d2 = dx * dx + dy * dy
-                let regionWeight: Float
-                if d2 >= 1.25 {
-                    regionWeight = 0.0
-                } else if d2 <= 0.70 {
-                    regionWeight = 1.0
-                } else {
-                    let t = (d2 - 0.70) / 0.55
-                    regionWeight = 1.0 - (t * t * (3.0 - 2.0 * t))
-                }
-                let pVal = hasVisionPerson ? (Float(personBytes[y * width + x]) / 255.0) : 1.0
-                let finalVal = min(1.0, max(0.0, pVal * regionWeight * neckFade))
-                out[y * width + x] = UInt8((finalVal * 255.0).rounded())
-            }
-        }
-        return out
-    }
-
-    private func uploadHeadMaskTexture() {
-        guard let device, headMaskWidth > 0, headMaskHeight > 0, headMaskBytes.count == headMaskWidth * headMaskHeight else { return }
-        if headMaskTexture == nil || headMaskTexture?.width != headMaskWidth || headMaskTexture?.height != headMaskHeight {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .r8Unorm,
-                width: headMaskWidth,
-                height: headMaskHeight,
-                mipmapped: false
-            )
-            desc.usage = [.shaderRead]
-            headMaskTexture = device.makeTexture(descriptor: desc)
-        }
-        guard let tex = headMaskTexture else { return }
-        headMaskBytes.withUnsafeBytes { ptr in
-            if let base = ptr.baseAddress {
-                tex.replace(
-                    region: MTLRegionMake2D(0, 0, headMaskWidth, headMaskHeight),
-                    mipmapLevel: 0,
-                    withBytes: base,
-                    bytesPerRow: headMaskWidth
-                )
-            }
-        }
-    }
-
-    func paintHeadMask(at normalizedPoint: CGPoint, radiusNorm: CGFloat, add: Bool, commit: Bool) {
-        if headMaskBytes.isEmpty || headMaskWidth == 0 || headMaskHeight == 0 {
-            let aspect = max(0.3, imageSize.height / max(1, imageSize.width))
-            headMaskWidth = 280
-            headMaskHeight = max(64, Int((CGFloat(headMaskWidth) * aspect).rounded()))
-            headMaskBytes = [UInt8](repeating: 0, count: headMaskWidth * headMaskHeight)
-        }
-        let w = headMaskWidth
-        let h = headMaskHeight
-        let cx = Float(normalizedPoint.x) * Float(w)
-        let cy = Float(normalizedPoint.y) * Float(h)
-        let radPx = max(4.0, Float(radiusNorm) * Float(w))
-        let minX = max(0, Int(floor(cx - radPx)))
-        let maxX = min(w - 1, Int(ceil(cx + radPx)))
-        let minY = max(0, Int(floor(cy - radPx)))
-        let maxY = min(h - 1, Int(ceil(cy + radPx)))
-
-        for y in minY...maxY {
-            for x in minX...maxX {
-                let d = hypot(Float(x) + 0.5 - cx, Float(y) + 0.5 - cy) / radPx
-                if d < 1.0 {
-                    let strength = 1.0 - d * d
-                    let idx = y * w + x
-                    let cur = Float(headMaskBytes[idx])
-                    let target: Float = add ? 255.0 : 0.0
-                    let blended = cur + (target - cur) * min(1.0, strength * 0.85)
-                    headMaskBytes[idx] = UInt8(min(255.0, max(0.0, blended)).rounded())
-                }
-            }
-        }
-        uploadHeadMaskTexture()
-        refreshHeadMaskOverlayImage()
-        if commit {
-            commitHeadMaskToSettings()
-        }
-    }
-
-    func commitHeadMaskToSettings() {
-        guard headMaskWidth > 0, headMaskHeight > 0, headMaskBytes.count == headMaskWidth * headMaskHeight else { return }
-        if let ctx = CGContext(
-            data: nil,
-            width: headMaskWidth,
-            height: headMaskHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: headMaskWidth,
-            space: CGColorSpaceCreateDeviceGray(),
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ), let dst = ctx.data {
-            let bpr = ctx.bytesPerRow
-            let outPtr = dst.assumingMemoryBound(to: UInt8.self)
-            for row in 0..<headMaskHeight {
-                headMaskBytes.withUnsafeBytes { ptr in
-                    if let base = ptr.baseAddress {
-                        memcpy(outPtr.advanced(by: row * bpr), base.advanced(by: row * headMaskWidth), headMaskWidth)
-                    }
-                }
-            }
-            if let cg = ctx.makeImage() {
-                settings.headMaskPNGData = UIImage(cgImage: cg).pngData()
-            }
-        }
-        refreshHeadMaskOverlayImage()
-    }
-
-    private func refreshHeadMaskOverlayImage() {
-        guard headMaskWidth > 0, headMaskHeight > 0, headMaskBytes.count == headMaskWidth * headMaskHeight else {
-            headMaskOverlayImage = nil
-            return
-        }
-        let w = headMaskWidth
-        let h = headMaskHeight
-        guard let ctx = CGContext(
-            data: nil,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let dst = ctx.data else { return }
-        let bpr = ctx.bytesPerRow
-        let out = dst.assumingMemoryBound(to: UInt8.self)
-        for y in 0..<h {
-            for x in 0..<w {
-                let m = headMaskBytes[y * w + x]
-                let idx = y * bpr + x * 4
-                if m > 12 {
-                    let a = UInt8(min(255, Int(m) * 140 / 255))
-                    // Phủ màu xanh ngọc bán trong suốt (premultiplied RGBA)
-                    out[idx] = 0
-                    out[idx + 1] = a
-                    out[idx + 2] = a
-                    out[idx + 3] = a
-                } else {
-                    out[idx] = 0
-                    out[idx + 1] = 0
-                    out[idx + 2] = 0
-                    out[idx + 3] = 0
-                }
-            }
-        }
-        if let cg = ctx.makeImage() {
-            headMaskOverlayImage = UIImage(cgImage: cg)
-        }
     }
 
     private static func makeBGRA8Texture(device: MTLDevice, image: UIImage) -> MTLTexture? {
@@ -2316,9 +1990,6 @@ final class PhotoMotionEngine: ObservableObject {
                     }
                 }
                 self.rebuildHairStrands()
-                if self.settings.headMaskPNGData == nil {
-                    self.generateAutoHeadMask(force: true)
-                }
             }
         }
     }
@@ -2846,7 +2517,6 @@ final class PhotoMotionEngine: ObservableObject {
         // Pass 1: Background + Warp + Face + Breathing + Atmospheric VFX
         encoder.setRenderPipelineState(pipelineState)
         encoder.setFragmentTexture(sourceTexture, index: 0)
-        encoder.setFragmentTexture(headMaskTexture, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
         encoder.setFragmentBytes(regionArray, length: MemoryLayout<MotionRegionGPU>.stride * regionArray.count, index: 1)
         if let polarBuffer {
