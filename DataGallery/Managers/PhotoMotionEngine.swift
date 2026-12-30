@@ -249,6 +249,29 @@ struct HairCluster: Identifiable, Codable, Equatable {
     }
 }
 
+struct ConfettiCannon: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var anchor: CGPoint
+    var angle: Float = -Float.pi * 0.5 // hướng bắn (radian, -pi/2 = bắn thẳng lên)
+
+    enum CodingKeys: String, CodingKey {
+        case id, anchor, angle
+    }
+
+    init(id: UUID = UUID(), anchor: CGPoint, angle: Float = -Float.pi * 0.5) {
+        self.id = id
+        self.anchor = anchor
+        self.angle = angle
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        anchor = try c.decode(CGPoint.self, forKey: .anchor)
+        angle = try c.decodeIfPresent(Float.self, forKey: .angle) ?? (-Float.pi * 0.5)
+    }
+}
+
 struct MotionSettings: Codable {
     var driveMode: MotionDriveMode = .hybrid
     var autoPattern: MotionAutoPattern = .jogging
@@ -315,7 +338,11 @@ struct MotionSettings: Codable {
     var vfxRain: Bool = false
     var vfxRainIntensity: Float = 0.20
     var vfxFireworks: Bool = false
-    var vfxFireworksIntensity: Float = 0.65
+    var vfxFireworksIntensity: Float = 0.85
+    var confettiCannons: [ConfettiCannon] = [
+        ConfettiCannon(anchor: CGPoint(x: 0.14, y: 0.92), angle: -1.22),
+        ConfettiCannon(anchor: CGPoint(x: 0.86, y: 0.92), angle: -1.92)
+    ]
 
     var exportDuration: Double = 6.0 // giây
 
@@ -336,7 +363,7 @@ struct MotionSettings: Codable {
         case vfxFlash, vfxFlashIntensity
         case vfxSnow, vfxSnowIntensity
         case vfxRain, vfxRainIntensity
-        case vfxFireworks, vfxFireworksIntensity
+        case vfxFireworks, vfxFireworksIntensity, confettiCannons
         case vfxIntensity
         case exportDuration
     }
@@ -407,7 +434,10 @@ struct MotionSettings: Codable {
         vfxRain = try c.decodeIfPresent(Bool.self, forKey: .vfxRain) ?? false
         vfxRainIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxRainIntensity) ?? 0.20
         vfxFireworks = try c.decodeIfPresent(Bool.self, forKey: .vfxFireworks) ?? false
-        vfxFireworksIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFireworksIntensity) ?? 0.65
+        vfxFireworksIntensity = try c.decodeIfPresent(Float.self, forKey: .vfxFireworksIntensity) ?? 0.85
+        if let loadedCannons = try c.decodeIfPresent([ConfettiCannon].self, forKey: .confettiCannons), !loadedCannons.isEmpty {
+            confettiCannons = loadedCannons
+        }
         _ = legacyInt
         exportDuration = try c.decodeIfPresent(Double.self, forKey: .exportDuration) ?? 6.0
     }
@@ -463,6 +493,7 @@ struct MotionSettings: Codable {
         try c.encode(vfxRainIntensity, forKey: .vfxRainIntensity)
         try c.encode(vfxFireworks, forKey: .vfxFireworks)
         try c.encode(vfxFireworksIntensity, forKey: .vfxFireworksIntensity)
+        try c.encode(confettiCannons, forKey: .confettiCannons)
         try c.encode(exportDuration, forKey: .exportDuration)
     }
 }
@@ -609,6 +640,12 @@ struct HairStrandGPU {
     var padding: Float = 0
 }
 
+struct ConfettiCannonGPU {
+    var origin: SIMD2<Float>
+    var angle: Float
+    var delay: Float
+}
+
 struct MotionFrameUniforms {
     var imageSize: SIMD2<Float>
     var regionCount: Int32
@@ -667,6 +704,12 @@ struct HairStrandGPU {
     float spread;
     float opacity;
     float padding;
+};
+
+struct ConfettiCannonGPU {
+    float2 origin;
+    float angle;
+    float delay;
 };
 
 struct MotionFrameUniforms {
@@ -1324,7 +1367,7 @@ fragment float4 smokePlumeFragmentShader(
     return float4(col, alpha);
 }
 
-// Pass 5: VFX Ống pháo hoa giấy bắn lên & giấy bay tơi tả xuống (160 mảnh giấy kim tuyến/màu 3D)
+// Pass 5: VFX Ống pháo hoa giấy bắn lên cao rồi rơi tơi tả (tới 360 mảnh đa sắc & kích thước)
 struct ConfettiVertexOut {
     float4 position [[position]];
     float2 quadUV;
@@ -1336,7 +1379,9 @@ struct ConfettiVertexOut {
 vertex ConfettiVertexOut confettiVertexShader(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
-    constant MotionFrameUniforms &uniforms [[buffer(0)]]
+    constant MotionFrameUniforms &uniforms [[buffer(0)]],
+    constant ConfettiCannonGPU *cannons [[buffer(1)]],
+    constant int &cannonCount [[buffer(2)]]
 ) {
     float2 quad[4] = {
         float2(-1.0, -1.0),
@@ -1349,49 +1394,52 @@ vertex ConfettiVertexOut confettiVertexShader(
     float r2 = fract(sin(fi * 78.233 + 8.41) * 23421.6312);
     float r3 = fract(sin(fi * 45.164 + 2.79) * 19283.4712);
     float r4 = fract(sin(fi * 93.719 + 5.13) * 31415.9265);
+    float r5 = fract(sin(fi * 37.619 + 9.47) * 52183.7123);
+    float r6 = fract(sin(fi * 61.347 + 4.81) * 29481.3371);
 
-    // 3 ống pháo giấy ở góc trái dưới, góc phải dưới và chính giữa dưới (bắn xen kẽ)
-    int cannon = int(iid % 3);
-    float cycleDur = 4.4;
-    float cannonDelay = (cannon == 0) ? 0.0 : ((cannon == 1) ? 0.32 : 0.65);
+    int cCount = max(1, cannonCount);
+    int cIdx = int(iid % uint(cCount));
+    ConfettiCannonGPU cn = cannons[cIdx];
+
+    float cycleDur = 5.4;
     float vt = uniforms.vfxTime;
-    float tNorm = fract(vt / cycleDur + cannonDelay);
+    float tNorm = fract(vt / cycleDur + cn.delay + r5 * 0.018);
     float tSec = tNorm * cycleDur;
 
-    float2 origin = (cannon == 0) ? float2(0.10, 1.04)
-                  : ((cannon == 1) ? float2(0.90, 1.04) : float2(0.50, 1.05));
+    // Bắn mạnh lên cao phía trên trước khi tản ra và rơi tơi tả xuống
+    float spreadAng = (r1 - 0.5) * 0.62;
+    float shootAng = cn.angle + spreadAng;
+    float speed = 1.75 + r2 * 1.65;
 
-    // Góc bắn & vận tốc ban đầu của từng mảnh giấy trong ống pháo
-    float baseShootAng = (cannon == 0) ? -1.10 : ((cannon == 1) ? -2.04 : -1.57);
-    float spreadAng = (r1 - 0.5) * 0.68;
-    float shootAng = baseShootAng + spreadAng;
-    float speed = 0.85 + r2 * 0.95;
-
-    // Lực cản không khí làm mảnh giấy bắn vọt lên nhanh rồi chậm dần & lơ lửng rơi tơi tả
-    float drag = 2.6;
+    float drag = 2.05;
     float moveTime = 1.0 - exp(-drag * tSec);
     float vx = cos(shootAng) * speed;
     float vy = sin(shootAng) * speed;
 
-    float fallTime = max(0.0, tSec - 0.35);
-    float gravityDrift = (0.24 + r3 * 0.14) * fallTime;
-    float flutterX = sin(tSec * (3.2 + r4 * 3.0) + r1 * 6.28) * (0.045 + 0.03 * r2) * smoothstep(0.15, 0.9, tSec);
-    float flutterY = cos(tSec * (2.5 + r3 * 2.2) + r2 * 6.28) * 0.015 * smoothstep(0.15, 0.9, tSec);
+    // Rơi tự do có sức cản không khí: đạt đỉnh cao trước rồi mới từ từ lượn xuống
+    float fallTime = max(0.0, tSec - 0.42);
+    float fallDist = (0.19 + r3 * 0.14) * fallTime * min(1.0, fallTime * 0.85);
+    float flutterX = sin(tSec * (2.6 + r4 * 3.4) + r1 * 6.28) * (0.04 + 0.045 * r2) * smoothstep(0.22, 1.1, tSec);
+    float flutterY = cos(tSec * (2.2 + r5 * 2.6) + r2 * 6.28) * 0.018 * smoothstep(0.22, 1.1, tSec);
 
-    float2 pos = origin + float2(vx * moveTime / drag + flutterX, vy * moveTime / drag + gravityDrift + flutterY);
+    float2 pos = cn.origin + float2(vx * moveTime / drag + flutterX, vy * moveTime / drag + fallDist + flutterY);
 
-    // Xoay 3D liên tục (lật mặt tạo ánh kim tuyến lấp lánh)
-    float yaw = tSec * (3.5 + r1 * 5.0) + r3 * 6.28;
-    float pitch = tSec * (4.2 + r2 * 6.0) + r4 * 6.28;
+    // Xoay 3D ngẫu nhiên theo từng mảnh
+    float yaw = tSec * (2.8 + r1 * 5.8) + r3 * 6.28;
+    float pitch = tSec * (3.4 + r2 * 6.8) + r4 * 6.28;
     float flipScale = cos(pitch);
+
+    // Đa dạng kích thước & hình dáng (ruy băng dài, chữ nhật, ô vuông nhỏ, mảnh lớn)
+    float sizeScale = 0.55 + r5 * 1.25;
+    float shapeChoice = r4;
+    float wRatio = (shapeChoice < 0.35) ? 0.42 : ((shapeChoice < 0.72) ? 0.85 : 1.05);
+    float hRatio = (shapeChoice < 0.35) ? 2.10 : ((shapeChoice < 0.72) ? 1.35 : 0.95);
+    float halfW = (0.006 + r2 * 0.007) * sizeScale * wRatio;
+    float halfH = (0.007 + r3 * 0.008) * sizeScale * hRatio;
 
     float aspect = uniforms.imageSize.x / max(1.0, uniforms.imageSize.y);
     float2 q = quad[vid];
-    float isRibbon = (r4 > 0.45) ? 1.0 : 0.0;
-    float halfW = (0.008 + r2 * 0.008) * (isRibbon > 0.5 ? 0.55 : 1.0);
-    float halfH = (0.010 + r3 * 0.010) * (isRibbon > 0.5 ? 1.65 : 1.0);
-
-    float2 local = float2(q.x * halfW, q.y * halfH * max(0.18, abs(flipScale)));
+    float2 local = float2(q.x * halfW, q.y * halfH * max(0.16, abs(flipScale)));
     float c = cos(yaw), s = sin(yaw);
     float2 rot = float2(local.x * c - local.y * s, local.x * s + local.y * c);
     rot.x /= aspect;
@@ -1399,25 +1447,31 @@ vertex ConfettiVertexOut confettiVertexShader(
     float2 uvPos = pos + rot;
     float2 ndc = float2(uvPos.x * 2.0 - 1.0, 1.0 - uvPos.y * 2.0);
 
-    // Bảng màu pháo giấy rực rỡ (Vàng kim, Hồng sen, Xanh ngọc, Đỏ lễ hội, Bạc, Cam)
-    int ci = int(iid % 6);
-    float3 col = (ci == 0) ? float3(1.0, 0.84, 0.18)
-               : ((ci == 1) ? float3(1.0, 0.25, 0.62)
-               : ((ci == 2) ? float3(0.22, 0.88, 1.0)
-               : ((ci == 3) ? float3(1.0, 0.22, 0.22)
-               : ((ci == 4) ? float3(0.36, 0.96, 0.52)
-               : float3(0.98, 0.98, 1.0)))));
+    // Bảng 12 màu rực rỡ, không mảnh nào giống mảnh nào
+    int ci = int(floor(r6 * 12.0)) % 12;
+    float3 col = (ci == 0) ? float3(1.00, 0.84, 0.16)   // Vàng kim
+               : ((ci == 1) ? float3(1.00, 0.22, 0.58)  // Hồng sen
+               : ((ci == 2) ? float3(0.18, 0.88, 1.00)  // Xanh ngọc
+               : ((ci == 3) ? float3(1.00, 0.20, 0.22)  // Đỏ lễ hội
+               : ((ci == 4) ? float3(0.28, 0.95, 0.48)  // Xanh lá
+               : ((ci == 5) ? float3(0.76, 0.32, 1.00)  // Tím
+               : ((ci == 6) ? float3(1.00, 0.54, 0.12)  // Cam rực
+               : ((ci == 7) ? float3(0.25, 0.58, 1.00)  // Xanh dương
+               : ((ci == 8) ? float3(0.98, 0.98, 1.00)  // Bạc trắng
+               : ((ci == 9) ? float3(1.00, 0.96, 0.32)  // Vàng chanh
+               : ((ci == 10) ? float3(1.00, 0.42, 0.42) // San hô
+               : float3(1.00, 0.30, 0.92)))))))))));  // Magenta
 
-    float fadeIn = smoothstep(0.01, 0.08, tNorm);
-    float fadeOut = 1.0 - smoothstep(0.78, 0.98, tNorm);
-    float edgeFade = 1.0 - smoothstep(1.02, 1.15, pos.y);
+    float fadeIn = smoothstep(0.005, 0.05, tNorm);
+    float fadeOut = 1.0 - smoothstep(0.80, 0.98, tNorm);
+    float edgeFade = 1.0 - smoothstep(1.03, 1.15, pos.y);
 
     ConfettiVertexOut out;
     out.position = float4(ndc, 0.0, 1.0);
     out.quadUV = q;
     out.color = col;
     out.sheen = abs(flipScale);
-    out.opacity = clamp(fadeIn * fadeOut * edgeFade * uniforms.vfxExtra.w, 0.0, 1.0);
+    out.opacity = clamp(fadeIn * fadeOut * edgeFade * min(1.2, uniforms.vfxExtra.w), 0.0, 1.0);
     return out;
 }
 
@@ -1500,6 +1554,7 @@ final class PhotoMotionEngine: ObservableObject {
     @Published var regions: [MotionRegion] = []
     @Published var selectedRegionID: UUID?
     @Published var selectedHairClusterID: UUID?
+    @Published var selectedConfettiCannonID: UUID?
     @Published var faces: [FaceMotionFeature] = []
     @Published var settings = MotionSettings() {
         didSet {
@@ -1972,6 +2027,35 @@ final class PhotoMotionEngine: ObservableObject {
         selectedHairClusterID = nil
         settings.hairClusters.removeAll { $0.id == id }
         selectedHairClusterID = settings.hairClusters.first?.id
+    }
+
+    func addConfettiCannon() {
+        guard settings.confettiCannons.count < 6 else { return }
+        let idx = settings.confettiCannons.count
+        let presetAnchors: [CGPoint] = [
+            CGPoint(x: 0.14, y: 0.92),
+            CGPoint(x: 0.86, y: 0.92),
+            CGPoint(x: 0.50, y: 0.94),
+            CGPoint(x: 0.28, y: 0.90),
+            CGPoint(x: 0.72, y: 0.90),
+            CGPoint(x: 0.50, y: 0.84)
+        ]
+        let presetAngles: [Float] = [-1.22, -1.92, -1.57, -1.35, -1.79, -1.57]
+        let cannon = ConfettiCannon(
+            anchor: presetAnchors[idx % presetAnchors.count],
+            angle: presetAngles[idx % presetAngles.count]
+        )
+        settings.confettiCannons.append(cannon)
+        selectedConfettiCannonID = cannon.id
+    }
+
+    func deleteSelectedConfettiCannon() {
+        guard settings.confettiCannons.count > 1 else { return }
+        let targetID = selectedConfettiCannonID ?? settings.confettiCannons.last?.id
+        guard let id = targetID else { return }
+        selectedConfettiCannonID = nil
+        settings.confettiCannons.removeAll { $0.id == id }
+        selectedConfettiCannonID = settings.confettiCannons.first?.id
     }
 
     /// Tạo sợi tóc con màu đen theo từng cụm (mỗi cụm tối đa 200 sợi, có tùy chọn gom gọn phần trên đầu)
@@ -2489,11 +2573,24 @@ final class PhotoMotionEngine: ObservableObject {
             )
         }
 
-        // Pass 5: VFX Ống pháo hoa giấy bắn lên & bay tơi tả xuống (tối đa 160 mảnh 3D)
+        // Pass 5: VFX Ống pháo hoa giấy bắn lên cao rồi rơi tơi tả (tới 360 mảnh 3D đa sắc)
         if settings.vfxFireworks, let confettiPipelineState {
-            let count = min(160, max(45, Int((settings.vfxFireworksIntensity * 95.0).rounded())))
+            let cannons = settings.confettiCannons.isEmpty
+                ? [ConfettiCannon(anchor: CGPoint(x: 0.5, y: 0.94), angle: -Float.pi * 0.5)]
+                : settings.confettiCannons
+            let cannonArray: [ConfettiCannonGPU] = cannons.enumerated().map { idx, cn in
+                ConfettiCannonGPU(
+                    origin: SIMD2<Float>(Float(cn.anchor.x), Float(cn.anchor.y)),
+                    angle: cn.angle,
+                    delay: Float(idx) / Float(max(1, cannons.count))
+                )
+            }
+            var cannonCount = Int32(cannonArray.count)
+            let count = min(360, max(120, Int((settings.vfxFireworksIntensity * 220.0).rounded())))
             encoder.setRenderPipelineState(confettiPipelineState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
+            encoder.setVertexBytes(cannonArray, length: MemoryLayout<ConfettiCannonGPU>.stride * cannonArray.count, index: 1)
+            encoder.setVertexBytes(&cannonCount, length: MemoryLayout<Int32>.stride, index: 2)
             encoder.drawPrimitives(
                 type: .triangleStrip,
                 vertexStart: 0,

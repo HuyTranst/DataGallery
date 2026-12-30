@@ -247,6 +247,8 @@ private enum ActiveCanvasDrag {
     case rotateHairCluster(UUID, anchorView: CGPoint)
     case moveBreathingRegion(startCenter: CGPoint, startLocation: CGPoint)
     case resizeBreathingCorner(center: CGPoint)
+    case moveConfettiCannon(UUID, startAnchor: CGPoint, startLocation: CGPoint)
+    case rotateConfettiCannon(UUID, anchorView: CGPoint)
 }
 
 /// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
@@ -719,6 +721,50 @@ struct PhotoMotionView: View {
                     context: &context
                 )
             }
+
+            // Hiển thị các ống pháo hoa giấy (kéo chấm hồng để đặt vị trí, kéo chấm vàng để chỉnh góc bắn)
+            if engine.settings.vfxFireworks {
+                ForEachCompatConfettiOverlay(
+                    cannons: engine.settings.confettiCannons,
+                    selectedID: engine.selectedConfettiCannonID,
+                    rect: rect,
+                    context: &context
+                )
+            }
+        }
+    }
+
+    private func ForEachCompatConfettiOverlay(
+        cannons: [ConfettiCannon],
+        selectedID: UUID?,
+        rect: CGRect,
+        context: inout GraphicsContext
+    ) {
+        for (idx, cn) in cannons.enumerated() {
+            let isSel = (cn.id == selectedID)
+            let ax = rect.minX + cn.anchor.x * rect.width
+            let ay = rect.minY + cn.anchor.y * rect.height
+            let ang = Double(cn.angle)
+            let handleX = ax + CGFloat(cos(ang)) * 38
+            let handleY = ay + CGFloat(sin(ang)) * 38
+
+            var stem = Path()
+            stem.move(to: CGPoint(x: ax, y: ay))
+            stem.addLine(to: CGPoint(x: handleX, y: handleY))
+            context.stroke(stem, with: .color(.yellow), lineWidth: 2.0)
+
+            let hr = CGRect(x: handleX - 8, y: handleY - 8, width: 16, height: 16)
+            context.fill(Path(ellipseIn: hr), with: .color(.yellow))
+            context.stroke(Path(ellipseIn: hr), with: .color(.black), lineWidth: 1.2)
+
+            let r = CGRect(x: ax - 11, y: ay - 11, width: 22, height: 22)
+            context.fill(Path(ellipseIn: r), with: .color(isSel ? Color.pink : Color.pink.opacity(0.85)))
+            context.stroke(Path(ellipseIn: r), with: .color(isSel ? Color.cyan : Color.white), lineWidth: isSel ? 2.4 : 1.6)
+            context.draw(
+                Text("Pháo \(idx + 1)").font(.caption2.weight(.bold)).foregroundColor(.pink),
+                at: CGPoint(x: ax, y: ay + 18),
+                anchor: .center
+            )
         }
     }
 
@@ -884,6 +930,28 @@ struct PhotoMotionView: View {
                         }
                     }
 
+                    // 1b2. Kiểm tra chạm vào tay cầm xoay hoặc chấm hồng di chuyển của ống pháo hoa giấy
+                    if engine.settings.vfxFireworks {
+                        for cn in engine.settings.confettiCannons.reversed() {
+                            let cPt = CGPoint(
+                                x: rect.minX + cn.anchor.x * rect.width,
+                                y: rect.minY + cn.anchor.y * rect.height
+                            )
+                            let ang = Double(cn.angle)
+                            let rotHandle = CGPoint(x: cPt.x + CGFloat(cos(ang)) * 38, y: cPt.y + CGFloat(sin(ang)) * 38)
+                            if hypot(val.startLocation.x - rotHandle.x, val.startLocation.y - rotHandle.y) <= 26 {
+                                engine.selectedConfettiCannonID = cn.id
+                                activeDrag = .rotateConfettiCannon(cn.id, anchorView: cPt)
+                                return
+                            }
+                            if hypot(val.startLocation.x - cPt.x, val.startLocation.y - cPt.y) <= 28 {
+                                engine.selectedConfettiCannonID = cn.id
+                                activeDrag = .moveConfettiCannon(cn.id, startAnchor: cn.anchor, startLocation: val.startLocation)
+                                return
+                            }
+                        }
+                    }
+
                     // 1c. Kiểm tra chạm vào 4 góc hoặc chấm tâm Vùng thở (nếu đang bật & chưa bị xóa)
                     if engine.settings.enableBreathing && !engine.settings.breathingDeleted {
                         let bCenter = engine.resolvedChestCenter()
@@ -1019,6 +1087,18 @@ struct PhotoMotionView: View {
                     let newW = min(0.85, max(0.08, abs(normPt.x - center.x) * 2.0))
                     let newH = min(0.85, max(0.08, abs(normPt.y - center.y) * 2.0))
                     engine.settings.breathingSize = CGSize(width: newW, height: newH)
+                case .moveConfettiCannon(let id, let startAnchor, let startLoc):
+                    guard let idx = engine.settings.confettiCannons.firstIndex(where: { $0.id == id }) else { return }
+                    let dxN = (val.location.x - startLoc.x) / max(1, rect.width)
+                    let dyN = (val.location.y - startLoc.y) / max(1, rect.height)
+                    engine.settings.confettiCannons[idx].anchor = CGPoint(
+                        x: min(0.98, max(0.02, startAnchor.x + dxN)),
+                        y: min(1.05, max(0.10, startAnchor.y + dyN))
+                    )
+                case .rotateConfettiCannon(let id, let anchorView):
+                    guard let idx = engine.settings.confettiCannons.firstIndex(where: { $0.id == id }) else { return }
+                    let ang = Float(atan2(val.location.y - anchorView.y, val.location.x - anchorView.x))
+                    engine.settings.confettiCannons[idx].angle = ang
                 }
             }
             .onEnded { _ in
@@ -1669,6 +1749,32 @@ struct PhotoMotionView: View {
                     sliderRow(title: "Mật độ mưa", value: $engine.settings.vfxRainIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxRainIntensity))
                 }
                 if engine.settings.vfxFireworks {
+                    Text("Kéo chấm hồng để đặt vị trí ống pháo (\(engine.settings.confettiCannons.count)/6), kéo chấm vàng để chỉnh góc bắn.")
+                        .font(.caption2)
+                        .foregroundColor(.pink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 8) {
+                        Button {
+                            engine.addConfettiCannon()
+                        } label: {
+                            Label("Thêm ống pháo", systemImage: "plus.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.pink).foregroundColor(.white).clipShape(Capsule())
+                        }
+                        .disabled(engine.settings.confettiCannons.count >= 6)
+
+                        Button(role: .destructive) {
+                            engine.deleteSelectedConfettiCannon()
+                        } label: {
+                            Label("Xóa ống pháo", systemImage: "trash")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.red.opacity(0.75)).foregroundColor(.white).clipShape(Capsule())
+                        }
+                        .disabled(engine.settings.confettiCannons.count <= 1)
+                        Spacer()
+                    }
                     sliderRow(title: "Độ dày pháo giấy", value: $engine.settings.vfxFireworksIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxFireworksIntensity))
                 }
             }
