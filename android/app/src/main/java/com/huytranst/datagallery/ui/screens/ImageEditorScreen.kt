@@ -417,7 +417,7 @@ fun ImageEditorScreen(
 }
 
 @Composable
-private fun EditorSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+fun EditorSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = Color.White, fontSize = 12.sp, modifier = Modifier.width(105.dp))
         Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
@@ -590,10 +590,6 @@ private fun applyLocalOutpaint(src: Bitmap, expandTop: Boolean, ratio: Float, ma
     for (x in 0 until w) {
         val ec = src.getPixel(x, edgeRow)
         val ic = src.getPixel(x, innerRow)
-        colR[x] = Color.red(ec) * 255f
-        colG[x] = Color.green(ec) * 255f
-        colB[x] = Color.blue(ec) * 255f
-        // Note: android.graphics.Color.red() returns 0..255 Int
         colR[x] = android.graphics.Color.red(ec).toFloat()
         colG[x] = android.graphics.Color.green(ec).toFloat()
         colB[x] = android.graphics.Color.blue(ec).toFloat()

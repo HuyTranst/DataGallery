@@ -642,8 +642,8 @@ private suspend fun exportVideoProjectMp4(
         codec.start()
 
         val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        var trackIndex = -1
-        var muxerStarted = false
+        val trackState = intArrayOf(-1)
+        val muxerStarted = booleanArrayOf(false)
         val info = MediaCodec.BufferInfo()
 
         val totalFrames = project.clips.sumOf { ((it.durationSec / it.speed.coerceAtLeast(0.25f)) * fps).toInt() }.coerceAtLeast(1)
@@ -680,10 +680,7 @@ private suspend fun exportVideoProjectMp4(
                 }
                 inputSurface.unlockCanvasAndPost(canvas)
 
-                drainEncoder(codec, muxer, info, false) { idx, started ->
-                    trackIndex = idx
-                    muxerStarted = started
-                }
+                drainEncoder(codec, muxer, info, false, trackState, muxerStarted)
                 frameCounter++
                 if (frameCounter % 6 == 0) onProgress(frameCounter.toFloat() / totalFrames)
             }
@@ -692,13 +689,10 @@ private suspend fun exportVideoProjectMp4(
         }
 
         codec.signalEndOfInputStream()
-        drainEncoder(codec, muxer, info, true) { idx, started ->
-            trackIndex = idx
-            muxerStarted = started
-        }
+        drainEncoder(codec, muxer, info, true, trackState, muxerStarted)
         codec.stop()
         codec.release()
-        if (muxerStarted) muxer.stop()
+        if (muxerStarted[0]) muxer.stop()
         muxer.release()
         vaultManager.reloadData()
         outFile
@@ -710,26 +704,24 @@ private fun drainEncoder(
     muxer: MediaMuxer,
     info: MediaCodec.BufferInfo,
     endOfStream: Boolean,
-    onTrackReady: (Int, Boolean) -> Unit
+    trackState: IntArray,
+    muxerStarted: BooleanArray
 ) {
-    var trackIdx = -1
-    var started = false
     while (true) {
         val status = codec.dequeueOutputBuffer(info, if (endOfStream) 10_000L else 0L)
         if (status == MediaCodec.INFO_TRY_AGAIN_LATER) {
             if (!endOfStream) break
         } else if (status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-            trackIdx = muxer.addTrack(codec.outputFormat)
+            trackState[0] = muxer.addTrack(codec.outputFormat)
             muxer.start()
-            started = true
-            onTrackReady(trackIdx, true)
+            muxerStarted[0] = true
         } else if (status >= 0) {
             val data: ByteBuffer = codec.getOutputBuffer(status) ?: continue
             if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-            if (info.size > 0 && started) {
+            if (info.size > 0 && muxerStarted[0] && trackState[0] >= 0) {
                 data.position(info.offset)
                 data.limit(info.offset + info.size)
-                muxer.writeSampleData(trackIdx, data, info)
+                muxer.writeSampleData(trackState[0], data, info)
             }
             codec.releaseOutputBuffer(status, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
