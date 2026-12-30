@@ -369,27 +369,7 @@ struct PhotoMotionView: View {
                         if isCalibratingEyes {
                             eyeCalibrationBanner
                         } else if isEditingHeadMask {
-                            HStack(spacing: 8) {
-                                Text(headMaskBrushAdd ? "Tô vùng Đầu & Tóc (Xanh = giữ lại)" : "Tẩy bớt vùng nền bị dính")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.white)
-                                Spacer()
-                                Button("Xong") {
-                                    isEditingHeadMask = false
-                                }
-                                .font(.caption.weight(.bold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.cyan)
-                                .foregroundColor(.black)
-                                .clipShape(Capsule())
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color.black.opacity(0.75))
-                            .clipShape(Capsule())
-                            .padding(.top, 8)
-                            .padding(.horizontal, 12)
+                            headMaskBanner
                         }
                     }
                 }
@@ -461,6 +441,30 @@ struct PhotoMotionView: View {
     }
 
     // MARK: - Top Bar
+
+    private var headMaskBanner: some View {
+        HStack(spacing: 8) {
+            Text(headMaskBrushAdd ? "Tô vùng Đầu & Tóc (Xanh = giữ lại)" : "Tẩy bớt vùng nền bị dính")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white)
+            Spacer()
+            Button("Xong") {
+                isEditingHeadMask = false
+            }
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.cyan)
+            .foregroundColor(.black)
+            .clipShape(Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.black.opacity(0.75))
+        .clipShape(Capsule())
+        .padding(.top, 8)
+        .padding(.horizontal, 12)
+    }
 
     private var topBar: some View {
         HStack(spacing: 10) {
