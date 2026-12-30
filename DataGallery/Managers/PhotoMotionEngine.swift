@@ -1821,7 +1821,7 @@ final class PhotoMotionEngine: ObservableObject {
         let cx = Float(faceBox.midX)
         let cy = Float(faceBox.midY - faceBox.height * 0.14)
         let rx = Float(max(0.24, faceBox.width * 1.45))
-        let topReach = Float(max(0.26, cy + faceBox.height * 0.25))
+        let topReach = max(Float(0.26), cy + Float(faceBox.height) * 0.25)
         let neckY = Float(min(0.92, faceBox.maxY + faceBox.height * 0.22))
 
         var out = [UInt8](repeating: 0, count: width * height)
