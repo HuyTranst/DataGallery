@@ -1351,7 +1351,8 @@ struct PhotoMotionView: View {
             VStack(spacing: 9) {
                 faceHeaderSection
                 faceBlinkSmileBreathSection
-                faceHeadAndLipSection
+                faceHeadTurnSection
+                faceLipSyncSection
                 faceHairSection
             }
         }
@@ -1541,7 +1542,7 @@ struct PhotoMotionView: View {
     }
 
     @ViewBuilder
-    private var faceHeadAndLipSection: some View {
+    private var faceHeadTurnSection: some View {
         Divider().background(Color.white.opacity(0.2))
 
         Toggle("Xoay đầu nhẹ theo chu kỳ", isOn: $engine.settings.enableHeadTurn)
@@ -1614,7 +1615,10 @@ struct PhotoMotionView: View {
                 )
             }
         }
+    }
 
+    @ViewBuilder
+    private var faceLipSyncSection: some View {
         Divider().background(Color.white.opacity(0.2))
 
         Toggle("Nhép miệng theo giọng nói (TTS)", isOn: $engine.settings.enableLipSync)
