@@ -182,7 +182,7 @@ fun GalleryGridScreen(
                         isSelecting = false
                         selectedPaths = emptySet()
                     }) {
-                        Icon(Icons.Default.MovieEdit, contentDescription = "Biên tập Video", tint = Color.Cyan)
+                        Icon(Icons.Default.MovieCreation, contentDescription = "Biên tập Video", tint = Color.Cyan)
                     }
                     IconButton(onClick = {
                         scope.launch {

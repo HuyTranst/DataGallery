@@ -6,7 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MovieEdit
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.*
@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.huytranst.datagallery.data.AppSettings
 import com.huytranst.datagallery.data.VaultManager
 import com.huytranst.datagallery.models.AlbumItem
@@ -120,7 +120,7 @@ private fun DataGalleryRoot(
                             NavigationBarItem(
                                 selected = selectedTab == 1,
                                 onClick = { selectedTab = 1 },
-                                icon = { Icon(Icons.Default.MovieEdit, contentDescription = null) },
+                                icon = { Icon(Icons.Default.MovieCreation, contentDescription = null) },
                                 label = { Text("Biên tập") }
                             )
                             NavigationBarItem(

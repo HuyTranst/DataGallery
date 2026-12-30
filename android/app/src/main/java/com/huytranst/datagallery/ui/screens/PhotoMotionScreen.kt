@@ -6,6 +6,7 @@ import android.opengl.GLSurfaceView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -132,7 +133,7 @@ fun SavedPhotoMotionPlayer(
             .fillMaxSize()
             .background(Color.Black)
             .pointerInput(Unit) {
-                androidx.compose.foundation.gestures.detectTapGestures(onTap = { onSingleTap() })
+                detectTapGestures(onTap = { onSingleTap() })
             },
         contentAlignment = Alignment.Center
     ) {
@@ -144,9 +145,9 @@ fun SavedPhotoMotionPlayer(
             val glRenderer = remember(b, loadedPreset) {
                 MotionGlRenderer(context, b).apply {
                     if (loadedPreset != null) {
-                        regions = loadedPreset.regions
-                        settings = loadedPreset.settings
-                        face = loadedPreset.face
+                        this.regions = loadedPreset.regions
+                        this.settings = loadedPreset.settings
+                        this.face = loadedPreset.face
                     }
                     isPlaying = isActive
                     renderer = this
