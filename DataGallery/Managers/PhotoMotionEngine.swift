@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import CoreImage
 import CoreMotion
 import Vision
 import Metal
