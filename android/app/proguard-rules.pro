@@ -1,0 +1,2 @@
+-keep class com.huytranst.datagallery.** { *; }
+-dontwarn com.google.mlkit.**
