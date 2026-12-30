@@ -237,6 +237,7 @@ private enum EyeCalibTarget {
 private enum ActiveCanvasDrag {
     case none
     case drawFreehand
+    case drawFreehandBreathing
     case poke
     case moveRegion(UUID, startCenter: CGPoint, startLocation: CGPoint)
     case resizeCorner(UUID, center: CGPoint, rotation: Float)
@@ -245,6 +246,7 @@ private enum ActiveCanvasDrag {
     case moveHairCluster(UUID, startAnchor: CGPoint, startLocation: CGPoint)
     case rotateHairCluster(UUID, anchorView: CGPoint)
     case moveBreathingRegion(startCenter: CGPoint, startLocation: CGPoint)
+    case resizeBreathingCorner(center: CGPoint)
 }
 
 /// Giao diện Motion: tạo chuyển động đàn hồi (vòng tròn chỉnh 4 góc / vẽ tay / lắc điện thoại / chạy bộ tự động), chỉnh vị trí 2 mắt phóng to, mỉm cười lặp nhẹ, VFX tóc con bay & xuất MP4
@@ -267,6 +269,7 @@ struct PhotoMotionView: View {
     @State private var activeTab: MotionEditorTab = .regions
     @State private var showOverlay: Bool = true
     @State private var isFreehandMode: Bool = false
+    @State private var isFreehandBreathingMode: Bool = false
     @State private var isPokeMode: Bool = false
     @State private var isCalibratingEyes: Bool = false
     @State private var eyeZoomAnchor: CGPoint = CGPoint(x: 0.5, y: 0.32)
@@ -315,7 +318,7 @@ struct PhotoMotionView: View {
                                 .allowsHitTesting(false)
                         }
 
-                        if isFreehandMode && drawingPoints.count > 1 {
+                        if (isFreehandMode || isFreehandBreathingMode) && drawingPoints.count > 1 {
                             Path { path in
                                 for (idx, pt) in drawingPoints.enumerated() {
                                     let viewPt = CGPoint(
@@ -325,7 +328,7 @@ struct PhotoMotionView: View {
                                     if idx == 0 { path.move(to: viewPt) } else { path.addLine(to: viewPt) }
                                 }
                             }
-                            .stroke(Color.cyan, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [6, 4]))
+                            .stroke(isFreehandBreathingMode ? Color.mint : Color.cyan, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: [6, 4]))
                             .allowsHitTesting(false)
                         }
                     }
@@ -644,29 +647,67 @@ struct PhotoMotionView: View {
                 }
             }
 
-            // Hiển thị vùng nhịp thở (Cổ → Ngực) để người dùng kéo di chuyển
-            if engine.settings.enableBreathing {
+            // Hiển thị vùng nhịp thở (Cổ → Ngực): hỗ trợ di chuyển, phóng to/thu nhỏ 4 chiều, vẽ tay & xóa
+            if engine.settings.enableBreathing && !engine.settings.breathingDeleted {
                 let bCenter = engine.resolvedChestCenter()
                 let bSize = engine.resolvedChestSize()
                 let bx = rect.minX + bCenter.x * rect.width
                 let by = rect.minY + bCenter.y * rect.height
-                let bw = bSize.width * rect.width
-                let bh = bSize.height * rect.height
-                let bRect = CGRect(x: bx - bw * 0.5, y: by - bh * 0.5, width: bw, height: bh)
-                context.fill(Path(ellipseIn: bRect), with: .color(Color.mint.opacity(0.10)))
-                context.stroke(
-                    Path(ellipseIn: bRect),
-                    with: .color(Color.mint.opacity(0.9)),
-                    style: StrokeStyle(lineWidth: 2.0, dash: [6, 4])
-                )
-                let dotRect = CGRect(x: bx - 9, y: by - 9, width: 18, height: 18)
-                context.fill(Path(ellipseIn: dotRect), with: .color(.mint))
-                context.stroke(Path(ellipseIn: dotRect), with: .color(.black), lineWidth: 1.5)
-                context.draw(
-                    Text("Vùng thở").font(.caption2.weight(.bold)).foregroundColor(.mint),
-                    at: CGPoint(x: bx, y: bRect.minY - 10),
-                    anchor: .center
-                )
+
+                if engine.settings.breathingFreehandPoints.count >= 3 {
+                    var bPath = Path()
+                    for (i, pt) in engine.settings.breathingFreehandPoints.enumerated() {
+                        let px = rect.minX + pt.x * rect.width
+                        let py = rect.minY + pt.y * rect.height
+                        if i == 0 { bPath.move(to: CGPoint(x: px, y: py)) } else { bPath.addLine(to: CGPoint(x: px, y: py)) }
+                    }
+                    bPath.closeSubpath()
+                    context.fill(bPath, with: .color(Color.mint.opacity(0.14)))
+                    context.stroke(bPath, with: .color(Color.mint.opacity(0.95)), style: StrokeStyle(lineWidth: 2.0, dash: [6, 4]))
+                    let dotRect = CGRect(x: bx - 9, y: by - 9, width: 18, height: 18)
+                    context.fill(Path(ellipseIn: dotRect), with: .color(.mint))
+                    context.stroke(Path(ellipseIn: dotRect), with: .color(.black), lineWidth: 1.5)
+                    context.draw(
+                        Text("Vùng thở (vẽ tay)").font(.caption2.weight(.bold)).foregroundColor(.mint),
+                        at: CGPoint(x: bx, y: by - 16),
+                        anchor: .center
+                    )
+                } else {
+                    let bw = bSize.width * rect.width
+                    let bh = bSize.height * rect.height
+                    let bRect = CGRect(x: bx - bw * 0.5, y: by - bh * 0.5, width: bw, height: bh)
+                    context.fill(Path(ellipseIn: bRect), with: .color(Color.mint.opacity(0.10)))
+                    context.stroke(
+                        Path(ellipseIn: bRect),
+                        with: .color(Color.mint.opacity(0.9)),
+                        style: StrokeStyle(lineWidth: 2.0, dash: [6, 4])
+                    )
+                    context.stroke(
+                        Path(bRect),
+                        with: .color(Color.mint.opacity(0.45)),
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 4])
+                    )
+                    // 4 góc phóng to/thu nhỏ 4 chiều
+                    let bCorners = [
+                        CGPoint(x: bRect.minX, y: bRect.minY),
+                        CGPoint(x: bRect.maxX, y: bRect.minY),
+                        CGPoint(x: bRect.minX, y: bRect.maxY),
+                        CGPoint(x: bRect.maxX, y: bRect.maxY)
+                    ]
+                    for c in bCorners {
+                        let hr = CGRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16)
+                        context.fill(Path(ellipseIn: hr), with: .color(.mint))
+                        context.stroke(Path(ellipseIn: hr), with: .color(.black), lineWidth: 1.5)
+                    }
+                    let dotRect = CGRect(x: bx - 9, y: by - 9, width: 18, height: 18)
+                    context.fill(Path(ellipseIn: dotRect), with: .color(.mint))
+                    context.stroke(Path(ellipseIn: dotRect), with: .color(.black), lineWidth: 1.5)
+                    context.draw(
+                        Text("Vùng thở").font(.caption2.weight(.bold)).foregroundColor(.mint),
+                        at: CGPoint(x: bx, y: bRect.minY - 12),
+                        anchor: .center
+                    )
+                }
             }
 
             // Hiển thị toàn bộ các cụm tóc con (kéo chấm cam để di chuyển, kéo chấm vàng để xoay góc)
@@ -778,6 +819,11 @@ struct PhotoMotionView: View {
                         drawingPoints = [normPt]
                         return
                     }
+                    if isFreehandBreathingMode {
+                        activeDrag = .drawFreehandBreathing
+                        drawingPoints = [normPt]
+                        return
+                    }
                     if isPokeMode {
                         activeDrag = .poke
                         engine.poke(at: normPt, velocity: CGPoint(x: val.translation.width, y: val.translation.height))
@@ -838,10 +884,28 @@ struct PhotoMotionView: View {
                         }
                     }
 
-                    // 1c. Kiểm tra chạm vào chấm tâm Vùng thở (nếu đang bật)
-                    if engine.settings.enableBreathing {
+                    // 1c. Kiểm tra chạm vào 4 góc hoặc chấm tâm Vùng thở (nếu đang bật & chưa bị xóa)
+                    if engine.settings.enableBreathing && !engine.settings.breathingDeleted {
                         let bCenter = engine.resolvedChestCenter()
+                        let bSize = engine.resolvedChestSize()
                         let bPt = CGPoint(x: rect.minX + bCenter.x * rect.width, y: rect.minY + bCenter.y * rect.height)
+                        if engine.settings.breathingFreehandPoints.isEmpty {
+                            let bw = bSize.width * rect.width
+                            let bh = bSize.height * rect.height
+                            let bCorners = [
+                                CGPoint(x: bPt.x - bw * 0.5, y: bPt.y - bh * 0.5),
+                                CGPoint(x: bPt.x + bw * 0.5, y: bPt.y - bh * 0.5),
+                                CGPoint(x: bPt.x - bw * 0.5, y: bPt.y + bh * 0.5),
+                                CGPoint(x: bPt.x + bw * 0.5, y: bPt.y + bh * 0.5)
+                            ]
+                            for cPt in bCorners {
+                                if hypot(val.startLocation.x - cPt.x, val.startLocation.y - cPt.y) <= 28 {
+                                    engine.settings.breathingCenter = bCenter
+                                    activeDrag = .resizeBreathingCorner(center: bCenter)
+                                    return
+                                }
+                            }
+                        }
                         if hypot(val.startLocation.x - bPt.x, val.startLocation.y - bPt.y) <= 26 {
                             activeDrag = .moveBreathingRegion(startCenter: bCenter, startLocation: val.startLocation)
                             return
@@ -858,15 +922,10 @@ struct PhotoMotionView: View {
                     }
 
                     // 2b. Kiểm tra chạm vào bên trong khung Vùng thở
-                    if engine.settings.enableBreathing {
+                    if engine.containsBreathingPoint(startNormPt) {
                         let bCenter = engine.resolvedChestCenter()
-                        let bSize = engine.resolvedChestSize()
-                        let nx = (startNormPt.x - bCenter.x) / max(0.05, bSize.width * 0.5)
-                        let ny = (startNormPt.y - bCenter.y) / max(0.05, bSize.height * 0.5)
-                        if nx * nx + ny * ny <= 1.15 {
-                            activeDrag = .moveBreathingRegion(startCenter: bCenter, startLocation: val.startLocation)
-                            return
-                        }
+                        activeDrag = .moveBreathingRegion(startCenter: bCenter, startLocation: val.startLocation)
+                        return
                     }
                     return
                 }
@@ -875,7 +934,7 @@ struct PhotoMotionView: View {
                 switch activeDrag {
                 case .none:
                     break
-                case .drawFreehand:
+                case .drawFreehand, .drawFreehandBreathing:
                     if let last = drawingPoints.last {
                         if hypot(last.x - normPt.x, last.y - normPt.y) > 0.012 {
                             drawingPoints.append(normPt)
@@ -942,10 +1001,24 @@ struct PhotoMotionView: View {
                 case .moveBreathingRegion(let startCenter, let startLoc):
                     let dxN = (val.location.x - startLoc.x) / max(1, rect.width)
                     let dyN = (val.location.y - startLoc.y) / max(1, rect.height)
-                    engine.settings.breathingCenter = CGPoint(
+                    let newCenter = CGPoint(
                         x: min(0.95, max(0.05, startCenter.x + dxN)),
                         y: min(0.95, max(0.05, startCenter.y + dyN))
                     )
+                    if !engine.settings.breathingFreehandPoints.isEmpty {
+                        let oldCenter = engine.resolvedChestCenter()
+                        let shiftX = newCenter.x - oldCenter.x
+                        let shiftY = newCenter.y - oldCenter.y
+                        for pIdx in engine.settings.breathingFreehandPoints.indices {
+                            engine.settings.breathingFreehandPoints[pIdx].x += shiftX
+                            engine.settings.breathingFreehandPoints[pIdx].y += shiftY
+                        }
+                    }
+                    engine.settings.breathingCenter = newCenter
+                case .resizeBreathingCorner(let center):
+                    let newW = min(0.85, max(0.08, abs(normPt.x - center.x) * 2.0))
+                    let newH = min(0.85, max(0.08, abs(normPt.y - center.y) * 2.0))
+                    engine.settings.breathingSize = CGSize(width: newW, height: newH)
                 }
             }
             .onEnded { _ in
@@ -955,6 +1028,12 @@ struct PhotoMotionView: View {
                     }
                     drawingPoints.removeAll()
                     isFreehandMode = false
+                } else if case .drawFreehandBreathing = activeDrag {
+                    if drawingPoints.count >= 5 {
+                        engine.setFreehandBreathingRegion(points: drawingPoints)
+                    }
+                    drawingPoints.removeAll()
+                    isFreehandBreathingMode = false
                 }
                 activeDrag = .none
             }
@@ -1263,18 +1342,58 @@ struct PhotoMotionView: View {
             .foregroundColor(.white)
 
         if engine.settings.enableBreathing {
-            HStack {
-                Text("Kéo khung xanh ngọc trên ảnh để chỉnh vị trí Cổ → Ngực")
-                    .font(.caption2)
-                    .foregroundColor(.mint)
-                Spacer()
-                if engine.settings.breathingCenter != nil {
-                    Button("Đặt lại") {
-                        engine.settings.breathingCenter = nil
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.cyan)
+            Text(engine.settings.breathingDeleted
+                 ? "Đã xóa vùng thở. Nhấn \"Vẽ tay vùng thở\" hoặc \"Tạo lại vòng thở\" bên dưới."
+                 : (engine.settings.breathingFreehandPoints.isEmpty
+                    ? "Kéo tâm để di chuyển, kéo 4 góc để phóng to/thu nhỏ 4 chiều"
+                    : "Vùng thở vẽ tay: chạm bên trong để kéo di chuyển"))
+                .font(.caption2)
+                .foregroundColor(engine.settings.breathingDeleted ? .orange : .mint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 8) {
+                Button {
+                    isFreehandMode = false
+                    isPokeMode = false
+                    isFreehandBreathingMode.toggle()
+                    drawingPoints.removeAll()
+                } label: {
+                    Label(isFreehandBreathingMode ? "Đang vẽ..." : "Vẽ tay vùng thở", systemImage: "scribble.variable")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(isFreehandBreathingMode ? Color.mint : Color.white.opacity(0.16))
+                        .foregroundColor(isFreehandBreathingMode ? .black : .mint)
+                        .clipShape(Capsule())
                 }
+
+                if engine.settings.breathingDeleted {
+                    Button {
+                        engine.restoreDefaultBreathingRegion()
+                    } label: {
+                        Label("Tạo lại vòng thở", systemImage: "plus.circle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.cyan)
+                            .foregroundColor(.black)
+                            .clipShape(Capsule())
+                    }
+                } else {
+                    Button(role: .destructive) {
+                        isFreehandBreathingMode = false
+                        engine.deleteBreathingRegion()
+                    } label: {
+                        Label("Xóa vùng thở", systemImage: "trash")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.red.opacity(0.75))
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                    }
+                }
+                Spacer()
             }
             sliderRow(
                 title: "Độ sâu thở",
@@ -1499,7 +1618,7 @@ struct PhotoMotionView: View {
                     vfxToggleButton(title: "Flash phóng viên", icon: "camera.aperture", isOn: $engine.settings.vfxFlash)
                     vfxToggleButton(title: "Tuyết rơi", icon: "snowflake", isOn: $engine.settings.vfxSnow)
                     vfxToggleButton(title: "Mưa rơi", icon: "cloud.rain.fill", isOn: $engine.settings.vfxRain)
-                    vfxToggleButton(title: "Pháo hoa sân khấu", icon: "sparkles", isOn: $engine.settings.vfxFireworks)
+                    vfxToggleButton(title: "Pháo hoa giấy sân khấu", icon: "sparkles", isOn: $engine.settings.vfxFireworks)
                 }
 
                 if engine.settings.vfxFog {
@@ -1550,7 +1669,7 @@ struct PhotoMotionView: View {
                     sliderRow(title: "Mật độ mưa", value: $engine.settings.vfxRainIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxRainIntensity))
                 }
                 if engine.settings.vfxFireworks {
-                    sliderRow(title: "Độ sáng pháo hoa", value: $engine.settings.vfxFireworksIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxFireworksIntensity))
+                    sliderRow(title: "Độ dày pháo giấy", value: $engine.settings.vfxFireworksIntensity, range: 0.2...1.8, label: String(format: "%.1fx", engine.settings.vfxFireworksIntensity))
                 }
             }
         }

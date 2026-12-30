@@ -267,12 +267,15 @@ struct MotionSettings: Codable {
     var smileIntensity: Float = 0.45 // 0.1 ... 1.0
     var smileInterval: Float = 4.2   // giây
 
-    // Nhịp thở nhẹ vùng cổ xuống ngực (có thể di chuyển vùng thở bằng tay)
+    // Nhịp thở nhẹ vùng cổ xuống ngực (có thể di chuyển, phóng to/thu nhỏ 4 chiều, xóa & vẽ tay)
     var enableBreathing: Bool = false
     var breathingIntensity: Float = 1.1 // 0.1 ... 1.5
     var breathingSpeed: Float = 1.1      // 0.5 ... 2.0
     var breathingCenter: CGPoint? = nil
     var breathingSize: CGSize = CGSize(width: 0.34, height: 0.24)
+    var breathingDeleted: Bool = false
+    var breathingFreehandPoints: [CGPoint] = []
+    var breathingPolarRadii: [Float] = []
 
     // Xoay đầu nhẹ qua trái/phải theo chu kỳ
     var enableHeadTurn: Bool = false
@@ -321,6 +324,7 @@ struct MotionSettings: Codable {
         case enableBlink, blinkInterval, blinkStrength
         case enableSmile, smileIntensity, smileInterval
         case enableBreathing, breathingIntensity, breathingSpeed, breathingCenter, breathingSize
+        case breathingDeleted, breathingFreehandPoints, breathingPolarRadii
         case enableHeadTurn, headTurnDirection, headTurnAngle, headTurnSpeed
         case enableLipSync, lipSyncIntensity, voiceFilename
         case enableWind, windStrandCount, windIntensity, windSpeed, windDirection
@@ -358,6 +362,9 @@ struct MotionSettings: Codable {
         breathingSpeed = try c.decodeIfPresent(Float.self, forKey: .breathingSpeed) ?? 1.1
         breathingCenter = try c.decodeIfPresent(CGPoint.self, forKey: .breathingCenter)
         breathingSize = try c.decodeIfPresent(CGSize.self, forKey: .breathingSize) ?? CGSize(width: 0.34, height: 0.24)
+        breathingDeleted = try c.decodeIfPresent(Bool.self, forKey: .breathingDeleted) ?? false
+        breathingFreehandPoints = try c.decodeIfPresent([CGPoint].self, forKey: .breathingFreehandPoints) ?? []
+        breathingPolarRadii = try c.decodeIfPresent([Float].self, forKey: .breathingPolarRadii) ?? []
         enableHeadTurn = try c.decodeIfPresent(Bool.self, forKey: .enableHeadTurn) ?? false
         headTurnDirection = try c.decodeIfPresent(Int.self, forKey: .headTurnDirection) ?? 0
         headTurnAngle = try c.decodeIfPresent(Float.self, forKey: .headTurnAngle) ?? 0.45
@@ -424,6 +431,9 @@ struct MotionSettings: Codable {
         try c.encode(breathingSpeed, forKey: .breathingSpeed)
         try c.encodeIfPresent(breathingCenter, forKey: .breathingCenter)
         try c.encode(breathingSize, forKey: .breathingSize)
+        try c.encode(breathingDeleted, forKey: .breathingDeleted)
+        try c.encode(breathingFreehandPoints, forKey: .breathingFreehandPoints)
+        try c.encode(breathingPolarRadii, forKey: .breathingPolarRadii)
         try c.encode(enableHeadTurn, forKey: .enableHeadTurn)
         try c.encode(headTurnDirection, forKey: .headTurnDirection)
         try c.encode(headTurnAngle, forKey: .headTurnAngle)
@@ -802,18 +812,31 @@ fragment float4 motionFragmentShader(
 
     float2 sampleUV = uv - totalOffset;
 
-    // 2. Nhịp thở nhẹ tự nhiên từ vùng cổ xuống ngực
+    // 2. Nhịp thở nhẹ tự nhiên từ vùng cổ xuống ngực (hỗ trợ cả hình elip 4 chiều & vùng vẽ tay tự do)
     for (int f = 0; f < uniforms.faceCount; f++) {
         FaceMotionGPU face = faces[f];
         if (face.breathAmount > 0.002) {
             float2 dc = sampleUV - face.chestCenter;
-            float2 cNorm = dc / max(float2(0.08), face.chestSize);
-            float dist2 = dot(cNorm, cNorm);
+            float dist2 = 1.0;
+            float normX = 0.0;
+            if (face.chestSize.x < 0.0) {
+                // Vùng thở vẽ tay tự do (lưu ở slot 16 của polarTable)
+                float dist = length(dc);
+                float bound = max(0.02, samplePolarRadius(polarTable, 16, dc));
+                float rNorm = clamp(dist / bound, 0.0, 1.0);
+                dist2 = rNorm * rNorm;
+                normX = dc.x / bound;
+            } else {
+                float2 halfAxis = max(float2(0.04), face.chestSize * 0.5);
+                float2 cNorm = dc / halfAxis;
+                dist2 = dot(cNorm, cNorm);
+                normX = cNorm.x;
+            }
             if (dist2 < 1.0) {
                 float w = pow(1.0 - dist2, 1.8);
                 // Hít vào: nâng nhẹ lên trên & nở nhẹ vùng ngực
                 float liftY = -0.011 * face.breathAmount * w;
-                float expandX = cNorm.x * 0.005 * face.breathAmount * w;
+                float expandX = normX * 0.005 * face.breathAmount * w;
                 sampleUV -= float2(expandX, liftY);
             }
         }
@@ -1065,49 +1088,6 @@ fragment float4 motionFragmentShader(
         rgb = clamp(rgb + float3(0.92, 0.96, 1.0) * (flashGlow * flashInt), 0.0, 1.0);
     }
 
-    // 9. VFX: Bắn pháo hoa chúc mừng trên sân khấu (đa màu sắc rực rỡ)
-    if (uniforms.vfxExtra.w > 0.001) {
-        float fwInt = uniforms.vfxExtra.w;
-        float3 fwGlow = float3(0.0);
-        for (int b = 0; b < 5; b++) {
-            float cycleLen = 2.6 + float(b) * 0.35;
-            float t = fract((vt + float(b) * 0.71) / cycleLen);
-            float cycleIdx = floor((vt + float(b) * 0.71) / cycleLen);
-            float rndX = hash21(float2(float(b) * 13.7, cycleIdx * 5.3));
-            float rndY = hash21(float2(float(b) * 29.1, cycleIdx * 11.9));
-            float2 center = float2(0.16 + rndX * 0.68, 0.14 + rndY * 0.34);
-
-            float3 palette = (b == 0) ? float3(1.0, 0.84, 0.25)
-                           : ((b == 1) ? float3(1.0, 0.32, 0.68)
-                           : ((b == 2) ? float3(0.30, 0.88, 1.0)
-                           : ((b == 3) ? float3(1.0, 0.52, 0.18)
-                           : float3(0.42, 1.0, 0.62))));
-
-            // Tia phóng lên từ sân khấu (t < 0.20)
-            if (t < 0.20) {
-                float rt = t / 0.20;
-                float2 rocketPos = mix(float2(center.x, 0.98), center, rt);
-                float2 dp = float2((uv.x - rocketPos.x) * aspect, uv.y - rocketPos.y);
-                float headGlow = exp(-length(dp) * 42.0);
-                fwGlow += palette * headGlow * 0.9;
-            } else {
-                // Bùng nổ tia pháo hoa tròn & rơi nhẹ theo trọng lực
-                float bt = (t - 0.20) / 0.80;
-                float fade = (1.0 - smoothstep(0.45, 1.0, bt));
-                float maxR = 0.08 + 0.14 * pow(bt, 0.55);
-                float2 dp = float2((uv.x - center.x) * aspect, uv.y - center.y - 0.05 * bt * bt);
-                float dist = length(dp);
-                float ang = atan2(dp.y, dp.x);
-                float rays = pow(max(0.0, cos(ang * 18.0 + float(b) * 2.1)), 10.0);
-                float ring = exp(-pow((dist - maxR) * 32.0, 2.0));
-                float innerSparks = exp(-pow((dist - maxR * 0.62) * 38.0, 2.0)) * 0.7;
-                float coreFlash = exp(-dist * 18.0) * exp(-bt * 6.5);
-                fwGlow += palette * ((ring * (0.35 + 0.95 * rays) + innerSparks * rays) * fade + coreFlash * 0.85);
-            }
-        }
-        rgb = clamp(rgb + fwGlow * (fwInt * 1.15), 0.0, 1.0);
-    }
-
     return float4(rgb, baseCol.a);
 }
 
@@ -1343,6 +1323,114 @@ fragment float4 smokePlumeFragmentShader(
     float3 col = mix(shadowCol, brightCol, lightShade);
     return float4(col, alpha);
 }
+
+// Pass 5: VFX Ống pháo hoa giấy bắn lên & giấy bay tơi tả xuống (160 mảnh giấy kim tuyến/màu 3D)
+struct ConfettiVertexOut {
+    float4 position [[position]];
+    float2 quadUV;
+    float3 color;
+    float sheen;
+    float opacity;
+};
+
+vertex ConfettiVertexOut confettiVertexShader(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant MotionFrameUniforms &uniforms [[buffer(0)]]
+) {
+    float2 quad[4] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0)
+    };
+    float fi = float(iid);
+    float r1 = fract(sin(fi * 12.9898 + 3.17) * 43758.5453);
+    float r2 = fract(sin(fi * 78.233 + 8.41) * 23421.6312);
+    float r3 = fract(sin(fi * 45.164 + 2.79) * 19283.4712);
+    float r4 = fract(sin(fi * 93.719 + 5.13) * 31415.9265);
+
+    // 3 ống pháo giấy ở góc trái dưới, góc phải dưới và chính giữa dưới (bắn xen kẽ)
+    int cannon = int(iid % 3);
+    float cycleDur = 4.4;
+    float cannonDelay = (cannon == 0) ? 0.0 : ((cannon == 1) ? 0.32 : 0.65);
+    float vt = uniforms.vfxTime;
+    float tNorm = fract(vt / cycleDur + cannonDelay);
+    float tSec = tNorm * cycleDur;
+
+    float2 origin = (cannon == 0) ? float2(0.10, 1.04)
+                  : ((cannon == 1) ? float2(0.90, 1.04) : float2(0.50, 1.05));
+
+    // Góc bắn & vận tốc ban đầu của từng mảnh giấy trong ống pháo
+    float baseShootAng = (cannon == 0) ? -1.10 : ((cannon == 1) ? -2.04 : -1.57);
+    float spreadAng = (r1 - 0.5) * 0.68;
+    float shootAng = baseShootAng + spreadAng;
+    float speed = 0.85 + r2 * 0.95;
+
+    // Lực cản không khí làm mảnh giấy bắn vọt lên nhanh rồi chậm dần & lơ lửng rơi tơi tả
+    float drag = 2.6;
+    float moveTime = 1.0 - exp(-drag * tSec);
+    float vx = cos(shootAng) * speed;
+    float vy = sin(shootAng) * speed;
+
+    float fallTime = max(0.0, tSec - 0.35);
+    float gravityDrift = (0.24 + r3 * 0.14) * fallTime;
+    float flutterX = sin(tSec * (3.2 + r4 * 3.0) + r1 * 6.28) * (0.045 + 0.03 * r2) * smoothstep(0.15, 0.9, tSec);
+    float flutterY = cos(tSec * (2.5 + r3 * 2.2) + r2 * 6.28) * 0.015 * smoothstep(0.15, 0.9, tSec);
+
+    float2 pos = origin + float2(vx * moveTime / drag + flutterX, vy * moveTime / drag + gravityDrift + flutterY);
+
+    // Xoay 3D liên tục (lật mặt tạo ánh kim tuyến lấp lánh)
+    float yaw = tSec * (3.5 + r1 * 5.0) + r3 * 6.28;
+    float pitch = tSec * (4.2 + r2 * 6.0) + r4 * 6.28;
+    float flipScale = cos(pitch);
+
+    float aspect = uniforms.imageSize.x / max(1.0, uniforms.imageSize.y);
+    float2 q = quad[vid];
+    float isRibbon = (r4 > 0.45) ? 1.0 : 0.0;
+    float halfW = (0.008 + r2 * 0.008) * (isRibbon > 0.5 ? 0.55 : 1.0);
+    float halfH = (0.010 + r3 * 0.010) * (isRibbon > 0.5 ? 1.65 : 1.0);
+
+    float2 local = float2(q.x * halfW, q.y * halfH * max(0.18, abs(flipScale)));
+    float c = cos(yaw), s = sin(yaw);
+    float2 rot = float2(local.x * c - local.y * s, local.x * s + local.y * c);
+    rot.x /= aspect;
+
+    float2 uvPos = pos + rot;
+    float2 ndc = float2(uvPos.x * 2.0 - 1.0, 1.0 - uvPos.y * 2.0);
+
+    // Bảng màu pháo giấy rực rỡ (Vàng kim, Hồng sen, Xanh ngọc, Đỏ lễ hội, Bạc, Cam)
+    int ci = int(iid % 6);
+    float3 col = (ci == 0) ? float3(1.0, 0.84, 0.18)
+               : ((ci == 1) ? float3(1.0, 0.25, 0.62)
+               : ((ci == 2) ? float3(0.22, 0.88, 1.0)
+               : ((ci == 3) ? float3(1.0, 0.22, 0.22)
+               : ((ci == 4) ? float3(0.36, 0.96, 0.52)
+               : float3(0.98, 0.98, 1.0)))));
+
+    float fadeIn = smoothstep(0.01, 0.08, tNorm);
+    float fadeOut = 1.0 - smoothstep(0.78, 0.98, tNorm);
+    float edgeFade = 1.0 - smoothstep(1.02, 1.15, pos.y);
+
+    ConfettiVertexOut out;
+    out.position = float4(ndc, 0.0, 1.0);
+    out.quadUV = q;
+    out.color = col;
+    out.sheen = abs(flipScale);
+    out.opacity = clamp(fadeIn * fadeOut * edgeFade * uniforms.vfxExtra.w, 0.0, 1.0);
+    return out;
+}
+
+fragment float4 confettiFragmentShader(ConfettiVertexOut in [[stage_in]]) {
+    float2 p = abs(in.quadUV);
+    float edge = 1.0 - smoothstep(0.84, 1.0, max(p.x, p.y));
+    float alpha = edge * in.opacity * 0.94;
+    if (alpha < 0.01) discard_fragment();
+
+    // Ánh kim tuyến lấp lánh khi mảnh giấy lật nghiêng trong không khí
+    float3 sparkle = in.color * (0.78 + 0.48 * in.sheen) + float3(0.22) * pow(in.sheen, 4.0);
+    return float4(clamp(sparkle, 0.0, 1.0), alpha);
+}
 """
 
 // MARK: - Shared Metal Shader Library & Pipelines (biên dịch 1 lần duy nhất)
@@ -1356,6 +1444,7 @@ private final class MotionMetalShared {
     let hairPipelineState: MTLRenderPipelineState?
     let leafPipelineState: MTLRenderPipelineState?
     let smokePipelineState: MTLRenderPipelineState?
+    let confettiPipelineState: MTLRenderPipelineState?
 
     private init() {
         let dev = MTLCreateSystemDefaultDevice()
@@ -1370,6 +1459,7 @@ private final class MotionMetalShared {
             self.hairPipelineState = nil
             self.leafPipelineState = nil
             self.smokePipelineState = nil
+            self.confettiPipelineState = nil
             return
         }
 
@@ -1399,6 +1489,7 @@ private final class MotionMetalShared {
         self.hairPipelineState = makeAlphaPipeline(vertexName: "hairStrandVertexShader", fragmentName: "hairStrandFragmentShader")
         self.leafPipelineState = makeAlphaPipeline(vertexName: "fallingLeafVertexShader", fragmentName: "fallingLeafFragmentShader")
         self.smokePipelineState = makeAlphaPipeline(vertexName: "smokePlumeVertexShader", fragmentName: "smokePlumeFragmentShader")
+        self.confettiPipelineState = makeAlphaPipeline(vertexName: "confettiVertexShader", fragmentName: "confettiFragmentShader")
     }
 }
 
@@ -1450,6 +1541,7 @@ final class PhotoMotionEngine: ObservableObject {
     private var hairPipelineState: MTLRenderPipelineState?
     private var leafPipelineState: MTLRenderPipelineState?
     private var smokePipelineState: MTLRenderPipelineState?
+    private var confettiPipelineState: MTLRenderPipelineState?
     private var sourceTexture: MTLTexture?
     private var polarBuffer: MTLBuffer?
     private var strandBuffer: MTLBuffer?
@@ -1509,9 +1601,10 @@ final class PhotoMotionEngine: ObservableObject {
         self.hairPipelineState = shared.hairPipelineState
         self.leafPipelineState = shared.leafPipelineState
         self.smokePipelineState = shared.smokePipelineState
+        self.confettiPipelineState = shared.confettiPipelineState
 
         guard let device else { return }
-        polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 16 * 360, options: .storageModeShared)
+        polarBuffer = device.makeBuffer(length: MemoryLayout<Float>.stride * 17 * 360, options: .storageModeShared)
         strandBuffer = device.makeBuffer(length: MemoryLayout<HairStrandGPU>.stride * 1400, options: .storageModeShared)
         sourceTexture = Self.makeBGRA8Texture(device: device, image: sourceImage)
     }
@@ -1589,7 +1682,7 @@ final class PhotoMotionEngine: ObservableObject {
     }
 
     func resolvedChestSize() -> CGSize {
-        if settings.breathingCenter != nil {
+        if settings.breathingCenter != nil || settings.breathingSize != CGSize(width: 0.34, height: 0.24) {
             return settings.breathingSize
         }
         if let f = faces.first {
@@ -1599,6 +1692,44 @@ final class PhotoMotionEngine: ObservableObject {
             )
         }
         return CGSize(width: 0.36, height: 0.24)
+    }
+
+    func setFreehandBreathingRegion(points: [CGPoint]) {
+        guard points.count >= 5 else { return }
+        let tmp = MotionRegion(kind: .freehand, center: .zero, freehandPoints: points)
+        settings.breathingCenter = tmp.center
+        settings.breathingFreehandPoints = points
+        settings.breathingPolarRadii = tmp.polarRadii
+        settings.breathingDeleted = false
+        settings.enableBreathing = true
+    }
+
+    func deleteBreathingRegion() {
+        settings.breathingDeleted = true
+        settings.breathingFreehandPoints = []
+        settings.breathingPolarRadii = []
+    }
+
+    func restoreDefaultBreathingRegion() {
+        settings.breathingDeleted = false
+        settings.breathingCenter = nil
+        settings.breathingSize = CGSize(width: 0.34, height: 0.24)
+        settings.breathingFreehandPoints = []
+        settings.breathingPolarRadii = []
+        settings.enableBreathing = true
+    }
+
+    func containsBreathingPoint(_ pt: CGPoint) -> Bool {
+        guard settings.enableBreathing, !settings.breathingDeleted else { return false }
+        if settings.breathingFreehandPoints.count >= 3 {
+            let tmp = MotionRegion(kind: .freehand, center: resolvedChestCenter(), freehandPoints: settings.breathingFreehandPoints)
+            return tmp.containsNormalizedPoint(pt)
+        }
+        let c = resolvedChestCenter()
+        let s = resolvedChestSize()
+        let nx = (pt.x - c.x) / max(0.04, s.width * 0.5)
+        let ny = (pt.y - c.y) / max(0.04, s.height * 0.5)
+        return (nx * nx + ny * ny) <= 1.15
     }
 
     func addTwoDefaultCircles() {
@@ -2033,7 +2164,7 @@ final class PhotoMotionEngine: ObservableObject {
     }
 
     private func currentBreathAmount(atTime t: Float) -> Float {
-        guard settings.enableBreathing else { return 0 }
+        guard settings.enableBreathing, !settings.breathingDeleted else { return 0 }
         let period = max(1.8, 3.8 / max(0.3, settings.breathingSpeed))
         let phase = (t / period) * 2.0 * .pi
         return (0.5 - 0.5 * cos(phase)) * settings.breathingIntensity
@@ -2179,7 +2310,7 @@ final class PhotoMotionEngine: ObservableObject {
         guard let pipelineState, let sourceTexture else { return }
 
         var regionArray: [MotionRegionGPU] = []
-        var polarTable = [Float](repeating: 0.12, count: 16 * 360)
+        var polarTable = [Float](repeating: 0.12, count: 17 * 360)
 
         for (idx, r) in regions.prefix(16).enumerated() {
             let st = physicsMap[r.id] ?? RegionPhysicsState()
@@ -2197,6 +2328,16 @@ final class PhotoMotionEngine: ObservableObject {
                 for d in 0..<360 {
                     polarTable[base + d] = r.polarRadii[d]
                 }
+            }
+        }
+        let hasFreehandBreathing = settings.enableBreathing
+            && !settings.breathingDeleted
+            && settings.breathingFreehandPoints.count >= 3
+            && settings.breathingPolarRadii.count == 360
+        if hasFreehandBreathing {
+            let base = 16 * 360
+            for d in 0..<360 {
+                polarTable[base + d] = settings.breathingPolarRadii[d]
             }
         }
         if regionArray.isEmpty {
@@ -2217,7 +2358,7 @@ final class PhotoMotionEngine: ObservableObject {
                 ? SIMD2<Float>(Float(customChestC.x), Float(customChestC.y))
                 : SIMD2<Float>(Float(f.faceBox.midX), Float(min(0.92, f.faceBox.maxY + f.faceBox.height * 0.70)))
             let chestS = (idx == 0)
-                ? SIMD2<Float>(Float(customChestS.width), Float(customChestS.height))
+                ? SIMD2<Float>(hasFreehandBreathing ? -Float(customChestS.width) : Float(customChestS.width), Float(customChestS.height))
                 : SIMD2<Float>(Float(max(0.18, f.faceBox.width * 1.25)), Float(max(0.14, f.faceBox.height * 0.85)))
             return FaceMotionGPU(
                 leftEyeCenter: SIMD2<Float>(Float(f.leftEyeCenter.x), Float(f.leftEyeCenter.y)),
@@ -2240,13 +2381,13 @@ final class PhotoMotionEngine: ObservableObject {
         }
 
         // Nếu không nhận diện được khuôn mặt nhưng người dùng bật nhịp thở -> dùng vùng ngực đã chọn
-        if faceArray.isEmpty && settings.enableBreathing {
+        if faceArray.isEmpty && settings.enableBreathing && !settings.breathingDeleted {
             faceArray.append(FaceMotionGPU(
                 leftEyeCenter: .zero, leftEyeSize: .zero,
                 rightEyeCenter: .zero, rightEyeSize: .zero,
                 mouthCenter: .zero, mouthSize: .zero,
                 chestCenter: SIMD2<Float>(Float(customChestC.x), Float(customChestC.y)),
-                chestSize: SIMD2<Float>(Float(customChestS.width), Float(customChestS.height)),
+                chestSize: SIMD2<Float>(hasFreehandBreathing ? -Float(customChestS.width) : Float(customChestS.width), Float(customChestS.height)),
                 leftEyeAngle: 0, rightEyeAngle: 0, mouthAngle: 0,
                 blinkAmount: 0, smileAmount: 0, breathAmount: breath,
                 headTurnAmount: 0, mouthOpenAmount: 0
@@ -2345,6 +2486,19 @@ final class PhotoMotionEngine: ObservableObject {
                 vertexStart: 0,
                 vertexCount: 4,
                 instanceCount: 40
+            )
+        }
+
+        // Pass 5: VFX Ống pháo hoa giấy bắn lên & bay tơi tả xuống (tối đa 160 mảnh 3D)
+        if settings.vfxFireworks, let confettiPipelineState {
+            let count = min(160, max(45, Int((settings.vfxFireworksIntensity * 95.0).rounded())))
+            encoder.setRenderPipelineState(confettiPipelineState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<MotionFrameUniforms>.stride, index: 0)
+            encoder.drawPrimitives(
+                type: .triangleStrip,
+                vertexStart: 0,
+                vertexCount: 4,
+                instanceCount: count
             )
         }
     }
